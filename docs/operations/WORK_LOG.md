@@ -2851,29 +2851,24 @@ Review identified cross-platform path hazards: backslashes, trailing dots/spaces
 
 **Next action:** independent rereview found no actionable P1/P2 findings. Prepare the exact PR for coordinator authorization; after publication, require exact-head CI. Native build/Linux compile/`go vet` limits documented in the preceding handoff remain.
 
+## 2026-11-13 — FW-P2 approved-reference child-dispatch PR1 candidate
 
-## 2026-11-23 — Creator VOD mock orchestration
+**Roadmap IDs:** FW-P2 and FW-G2; R1/G1 remains a prerequisite for served or unattended FW-P2.
 
-**Roadmap IDs:** R1, R4. **Baseline:** Prizm staging at `4083cb803`.
+Prepared local branch `codex/freewill-p2-staging-pr1` from `947afe43738c72a98f862c49a3f678109e73dff9`; its merge base is the supplied staging head `4083cb803f6b4ab83cd93d6cc27ef64281f1701e`. The implementation slice is 43 files (`+5915/-303`) for approved reference-child dispatch, approval, recovery, halt, and reporting. No remote operation was performed.
 
-- Added the v1 Stage 1 contract and mock adapter in an isolated checkout.
-- Verified admission deduplication, restart after a lost worker reply, stale
-  receipt handling, and restart after a sink effect with no stored receipt.
-  QA and verified export gate completion.
-- The prototype uses a dedicated Prizm SQLite runtime store and an
-  independently persistent fake worker and sink. Its outbox has no live
-  publisher. The existing event and multi-agent package tests passed.
-- Stage 2 depends on the reviewed v8 compositor, per-VOD calibration reference,
-  and approved Pentakewl rubric. Live executor and preview delivery verification
-  belong to the isolated integration stage.
+**Validation:** Eight focused CLI dispatch/approval/recovery/halt tests passed; 16 selected multiagent approval/control/provider tests passed; focused API, dashboard, Ollama provider, and orchestrator Freewill tests passed; the sandbox package passed; the Windows CLI build passed; `git diff --check` passed. The full suite was not run.
 
+**Risks and next action:** The Linux-only production-cycle OCI test requires Linux OCI CI. Exact-head CI and independent review remain required before publication. R1/G1 and real OCI execution-safety acceptance remain open; this candidate does not claim served or unattended P2 acceptance.
 
-### Creator VOD plugin packaging
+## 2026-11-14 — FW-P2 PR1 Staticcheck correction
 
-- Preserved the Stage 1 workflow in `plugins/openshorts` as a separate MCP executable.
-- Import registers the server and initializes its isolated SQLite and manifest
-  directory. The existing Prizm MCP client discovers the plugin tools.
-- Verified that repeated imports leave the configuration intact and that a
-  synthetic job remains queryable after the plugin restarts. The standalone
-  executable passed the Prizm CLI MCP probe.
-- The import path and rollback steps are documented in the plugin README.
+**Roadmap IDs:** FW-P2 and FW-G2; R1/G1 remains an upstream acceptance dependency.
+
+Published PR #145 from `codex/freewill-p2-staging-pr1` into the staging-based `codex/freewill-integration`. Its reviewed head is `c6aa6cb6a147240548bf5157cf6f51e49a1a3d0e`; the diff is 44 paths (+5,928/-307). Exact-head CI run #285 passed Python, Windows, Linux tests/race, and Linux sandbox OCI conformance. The Linux lint job found six Staticcheck findings: two unused resume wrappers, two unused schema builders, a test approval-ID initialize-then-overwrite, and an unused already-persisted cancellation reason value.
+
+A four-file follow-up removes only the unreferenced wrappers/schema builders, directly uses the constructed approval record ID in the recovery fixture, and scopes the cancellation reason to the branch that creates a cancellation request. No authority or runtime behavior change is intended. `gofmt`, `git diff --check`, and local `staticcheck ./...` pass after the correction. Independent review and a fresh exact-head CI run remain outstanding; no merge has occurred.
+
+**Open gates:** R1/G1, served/unattended FW-P2, and final promotion to staging remain pending. The successful OCI job is exact-run engine evidence for this PR, but does not satisfy the broader execution-safety acceptance.
+
+**Next action:** obtain independent review, publish the correction with an expected-head guard, and merge PR #145 into the Freewill integration branch only after fresh required checks pass. Do not merge the final staging PR until R1/G1 and FW-P2 gates are accepted.

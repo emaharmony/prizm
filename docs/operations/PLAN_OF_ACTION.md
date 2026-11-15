@@ -1,3 +1,11 @@
+## Current Handoff: FW-P2 approved-reference child-dispatch PR1 candidate (2026-11-13)
+
+**Roadmap IDs:** FW-P2 and FW-G2; R1/G1 remains a prerequisite for served or unattended FW-P2. Candidate branch `codex/freewill-p2-staging-pr1` is local and starts at `947afe43738c72a98f862c49a3f678109e73dff9`, whose merge base is the supplied staging head `4083cb803f6b4ab83cd93d6cc27ef64281f1701e`. The implementation slice is 43 files (`+5915/-303`) covering approved reference-child dispatch, approval, recovery, halt, and reporting. No remote operation was performed.
+
+**Validation:** Focused CLI dispatch/approval/recovery/halt tests passed (8 tests); selected multiagent approval/control/provider tests passed (16 tests); focused API, dashboard, Ollama provider, and orchestrator Freewill tests passed; the sandbox package passed; the Windows CLI build passed; `git diff --check` passed. The full suite was not run.
+
+**Open gates:** The Linux-only production-cycle OCI test requires Linux OCI CI. Require exact-head CI and independent review before publication. Keep R1/G1 and real OCI execution-safety acceptance explicit; no served or unattended P2 acceptance is claimed.
+
 ## Current Handoff: FW-G2 opt-in OCI subagent execution slice (2026-11-05)
 
 **Roadmap IDs:** FW-G2, dependent on the still-open R1/G1 execution acceptance. Isolated branch `codex/g2-container-execution-slice` is based on staging `905dee6ec050b048783bc8c5e714d18b43bfe8d6`; keep the primary checkout untouched. This opt-in `PRIZM_SUBAGENT_SANDBOX=oci` lane exposes only `sandbox_exec` to code-capable subagents. It snapshots clean tracked regular files, rejects hidden Git index flags and non-portable paths (including Windows device basenames, forbidden punctuation, ASCII controls and trailing dot/space aliases), and runs commands in a locally available digest-pinned image with a read-only root, network disabled, dropped capabilities, and byte/inode-limited tmpfs. The only host bind is a sanitized read-only source snapshot; output returns as a single tar file validated and extracted into private staging before an atomic workspace swap. Logs use bounded local rotation. Containers have a timeout, auto-removal, owner labels, and stale-container reaping. Review artifacts are never applied and are retained for seven days within a fixed count/byte quota. Freewill remains decision-only and the default executor is unchanged.
@@ -940,13 +948,8 @@ The bridge exposes a pathless `sandbox_propose_artifact` tool only to the opted-
 
 **Risk/next action:** the workflow bridge is locally committed in three logical commits and remains unpublished. Independent security rereview found no actionable P1/P2 findings. Await explicit authorization before publication; then require exact-head CI and the existing real OCI conformance gate. Keep R1/G1 and served Freewill acceptance open; do not start the service or apply an approval as part of this slice.
 
+## Current Handoff: Freewill P2 PR1 publication and lint correction (2026-11-14)
 
-### Creator VOD mock adapter (2026-11-23)
+PR #145 is open from `codex/freewill-p2-staging-pr1` at `c6aa6cb6a147240548bf5157cf6f51e49a1a3d0e` into `codex/freewill-integration`, whose base is staging `4083cb803f6b4ab83cd93d6cc27ef64281f1701e`. Exact diff: 44 paths, +5,928/-307. Run #285 passed Python, Windows, Linux test/race, and real sandbox OCI conformance; Linux lint failed on six Staticcheck findings. A narrow four-file correction removes only unreferenced helpers/schema builders, fixes the overwritten approval ID setup, and scopes the cancellation reason to its only used branch. Local `staticcheck ./...`, gofmt, and diff-check pass on the correction; it is pending independent review and publication.
 
-- Roadmap R1 and R4. Stage 1 exercises typed admission, durable dispatch
-  reconciliation and QA release with the existing Prizm checkpoint and outbox.
-  The OpenShorts plugin imports through Prizm's existing MCP configuration and owns its state.
-- Run the scoped verification from the isolated checkout with
-  `go test ./plugins/openshorts/... -count=1 -v`.
-- Next approved stage needs the v8 compositor, a source calibration reference,
-  and the Pentakewl rubric. See the Stage 1 contract for boundaries and rollback.
+**Next action:** once review clears, append the correction to the PR source branch with an expected-head guard, then require fresh exact-head CI to pass before merging PR #145 into the Freewill integration branch. Preserve R1/G1 and served/unattended FW-P2 as open gates; create the final staging PR only after those acceptance gates are satisfied.
