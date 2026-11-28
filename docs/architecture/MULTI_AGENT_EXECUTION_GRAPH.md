@@ -511,7 +511,7 @@ dashboard (not speculative feature requests):
 - [Multi-Agent Runtime Roadmap](MULTI_AGENT_RUNTIME_ROADMAP.md) — the larger,
   multi-year architectural staging this feature sits within (Graph Runtime,
   Visual Graph Editor).
-- [Dashboard Guide](../dashboard/README.md)
+- [Dashboard Guide](../dashboard/DASHBOARD.md)
 - [Accessibility](../dashboard/accessibility.md)
 - [Frontend Performance](../dashboard/frontend-performance.md)
 - [Package Boundaries](PACKAGE_BOUNDARIES.md)

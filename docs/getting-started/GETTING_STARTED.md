@@ -8,6 +8,15 @@ workflow, and inspected the artifacts it produced.
 > [LICENSE](../../LICENSE). It is a preview-stage project — some features are
 > experimental. See [Capability Status](../reference/CAPABILITY_STATUS.md).
 
+## Runtime Entry Points
+
+Prizm can run as a persistent service, a one-shot CLI, or an interactive terminal chat:
+
+1. `prizm serve` — persistent daemon: Discord, sessions, embedded NATS, API, dashboard.
+2. `prizm run` — one-shot run lifecycle for a single task.
+3. `prizm chat` — interactive terminal chat using configured agents and tools.
+4. HTTP API + SSE — local integration surface on the serve-mode port (`8322` by default).
+
 ## What You Will Do
 
 - Install the required tools.

@@ -10,7 +10,7 @@ Read, in order:
 
 1. `AGENTS.md`, including local context-scout and architectural rules.
 2. `docs/architecture/PRIZM_ROADMAP.md` (R1–R8 and integrated FW sequence).
-3. `docs/operations/PLAN_OF_ACTION.md` and the latest entry in `WORK_LOG.md`.
+3. `docs/operations/WORK_LOG.md` (latest entries; Plan of Action archived 11/28)`.
 4. `docs/architecture/PACKAGE_BOUNDARIES.md`, `docs/architecture/decisions/0001-runtime-owns-authority.md`.
 5. `docs/concepts/PRIZM-FREEWILL-MODE-DESIGN.md` for **locked** requirements.
 6. `docs/architecture/FREEWILL_IMPLEMENTATION_ROADMAP.md` for FW-P0 through FW-P8 gates and deliverables.
@@ -78,7 +78,7 @@ proposed technical choices, open blockers, and precise next task (`FW-002`).
 - Stop on absent permissions, ambiguous side effects, denied/scope-leaking
   memory access, failed security tests or unresolved policy ownership.
 
-At session end, update `docs/operations/PLAN_OF_ACTION.md` with the active
+At session end, update `docs/operations/WORK_LOG.md` with the active
 R/FW IDs, and append a factual `docs/operations/WORK_LOG.md` entry stating
 branch, tested SHA, observed outcomes, unresolved risks, and the **single next
 eligible task**. Never overwrite unrelated handoffs or older historical logs.

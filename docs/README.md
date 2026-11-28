@@ -16,7 +16,7 @@ Pick the path that matches what you're doing:
 1. [Getting Started](./getting-started/GETTING_STARTED.md) — five-minute, model-free demo
 2. [Configuration Guide](./operations/CONFIGURATION.md)
 3. [Command Reference](./reference/COMMANDS.md)
-4. [Dashboard Guide](./dashboard/README.md)
+4. [Dashboard Guide](./dashboard/DASHBOARD.md)
 
 **Operator** — running Prizm as a service:
 1. [Configuration Guide](./operations/CONFIGURATION.md)
@@ -30,7 +30,7 @@ Pick the path that matches what you're doing:
 2. [Architecture Overview](./architecture/ARCHITECTURE.md) and
    [System Overview](./architecture/system-overview.md)
 3. [Current Roadmap](./architecture/PRIZM_ROADMAP.md),
-   [Plan of Action](./operations/PLAN_OF_ACTION.md), and
+   
    [Work Log](./operations/WORK_LOG.md)
 4. [CI](./operations/ci.md)
 5. [Benchmarks](./quality/benchmarks.md)
@@ -54,7 +54,7 @@ Pick the path that matches what you're doing:
 
 ## 🚀 Getting Started
 *   [Introduction](./getting-started/GETTING_STARTED.md) - What is Prizm?
-*   [Onboarding](./getting-started/ONBOARDING.md) - Step-by-step setup.
+*   [Getting Started](./getting-started/GETTING_STARTED.md) - Step-by-step setup.
 *   [Windows Setup](./getting-started/WINDOWS_SETUP.md) - Specific instructions for Windows users.
 *   [Examples](./getting-started/EXAMPLES.md) - Sample workflows and configurations.
 
@@ -64,13 +64,14 @@ Pick the path that matches what you're doing:
 *   [Safety & Policy](./concepts/SAFETY.md) - How Prizm ensures safe execution.
 *   [Prizm Vision](./concepts/PRIZM-VISION.md) - The core philosophy and long-term goals.
 *   [Multi-Agent Workflow](./MULTI_AGENT_WORKFLOW.md) - Run, inspect, cancel, resume, and report the Phase 1 reference flow.
+*   [Natural Gates Workflow](./natural-gates-workflow.md) - Phase-based V2 loop system with real completion gates (implemented).
 *   [Multi-Agent Execution Graph Dashboard](./architecture/MULTI_AGENT_EXECUTION_GRAPH.md) - The live, replayable execution-graph dashboard for one multi-agent run.
 *   [Developer-Authored Workflow Graphs](./workflows/README.md) - Author, validate, test, register, and run your own role/outcome workflow graphs (Phase 3).
 *   [Freewill Mode Design](./concepts/PRIZM-FREEWILL-MODE-DESIGN.md) - Agent-initiated intention lifecycle, disabled by default.
 *   [Freewill Implementation Roadmap](./architecture/FREEWILL_IMPLEMENTATION_ROADMAP.md) - FW-slice sequencing alongside the R-series roadmap.
 *   [ADR 0003: Freewill Intention Contracts](./architecture/decisions/0003-freewill-intention-contracts.md) - Authority boundary and threat model for the policy-only contract slice.
 *   [ADR 0004: Freewill Notifications via Durable Outbox](./architecture/decisions/0004-freewill-notifications-durable-outbox.md) - Restart-safe, source-enriched lifecycle notifications; curated visibility and Discord buttons.
-*   [Memory Store Design](./design/memory-store.md) - Scoped memory lifecycle (R2) contract.
+*   [Memory Store Design](./reference/memory-store.md) - Scoped memory lifecycle (R2) contract.
 
 ## 🛠️ Reference
 *   [Stability Matrix](./reference/stability-matrix.md) - Feature status and production readiness.
@@ -80,7 +81,7 @@ Pick the path that matches what you're doing:
 *   [Capability Status](./reference/CAPABILITY_STATUS.md) - Detailed matrix of agent capabilities.
 
 ## 🖥️ Dashboard
-*   [Dashboard Guide](./dashboard/README.md) - Architecture, navigation, and UI development.
+*   [Dashboard Guide](./dashboard/DASHBOARD.md) - Architecture, navigation, and UI development.
 *   [Information Architecture](./dashboard/information-architecture.md) - Page/route layout.
 *   [Design System](./dashboard/design-system.md) - Components and visual language.
 *   [Accessibility](./dashboard/accessibility.md) - A11y requirements and checks.
@@ -88,7 +89,7 @@ Pick the path that matches what you're doing:
 
 ## ⚙️ Operations
 *   [Configuration Guide](./operations/CONFIGURATION.md) - How to configure Prizm.
-*   [Plan of Action](./operations/PLAN_OF_ACTION.md) - Current engineering focus and handoff.
+*   [Work Log](./operations/WORK_LOG.md) - Current engineering focus and handoff. (Plan of Action archived to history/ 2026-11-28.)
 *   [Work Log](./operations/WORK_LOG.md) - Append-only record of roadmap work sessions.
 *   [Scheduler](./operations/SCHEDULER.md) - Running periodic tasks.
 *   [Troubleshooting](./operations/TROUBLESHOOTING.md) - Common issues and solutions.

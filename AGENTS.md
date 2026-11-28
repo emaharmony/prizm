@@ -3,7 +3,13 @@
 ## Token-Saving Context Gathering Rule
 
 Before reading large files, scanning broad folders, or loading large code blocks
-into context, use the locally installed Ollama model as a context scout.
+into context, use the Ollama context-scout model.
+
+**Host note (2026-11-28):** `qwen3.5:9b` is served by the Snippy Ollama host
+(100.91.144.40:11434), not the local Mac mini. The mini runs moondream,
+nomic-embed-text, and nemotron-3-nano:4b — it cannot serve qwen3.5:9b. If you
+are ON the Mac mini, skip the scout (or call Snippy over the tailnet) and
+continue with normal search.
 
 Goal:
 
@@ -11,9 +17,9 @@ Goal:
 - Avoid dumping full files into the main context unless necessary.
 - Build a compressed, task-specific context pack first.
 
-Default local model:
+Default scout model:
 
-- `qwen3.5:9b`
+- `qwen3.5:9b` (Snippy host only; verified 2026-11-28)
 
 Process:
 
