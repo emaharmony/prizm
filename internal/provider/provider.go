@@ -107,6 +107,13 @@ type GenerateResponse struct {
 	PromptTokens int            `json:"prompt_tokens"`
 	OutputTokens int            `json:"output_tokens"`
 	Raw          map[string]any `json:"raw,omitempty"`
+	// ThinkingChars is a provider-confirmed observable: the length of the
+	// model's returned <think> text (0 when none was returned). It corroborates
+	// that a named reasoning effort CHANGED server behavior; it does not by
+	// itself characterize the effect. HTTP 200 alone proves nothing (Batch 7 §1).
+	ThinkingChars   int    `json:"thinking_chars,omitempty"`
+	EffortRequested string `json:"effort_requested,omitempty"`
+	EffortObserved  string `json:"effort_observed,omitempty"` // "thinking-present" | "thinking-absent"
 }
 
 // ProviderTier classifies providers by cost.

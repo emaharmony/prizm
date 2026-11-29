@@ -73,6 +73,7 @@ type generateOptions struct {
 
 type generateResponse struct {
 	Response        string `json:"response"`
+	Thinking        string `json:"thinking,omitempty"` // provider-confirmed reasoning observable
 	Model           string `json:"model"`
 	PromptEvalCount int    `json:"prompt_eval_count"`
 	EvalCount       int    `json:"eval_count"`
@@ -168,13 +169,24 @@ func (o *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (
 		outputTokens = len(oResp.Response) / 4
 	}
 
+	effortObserved := "thinking-absent"
+	if len(oResp.Thinking) > 0 {
+		effortObserved = "thinking-present"
+	}
+	var effortRequested string
+	if t, ok := body.Think.(string); ok {
+		effortRequested = t
+	}
 	return provider.GenerateResponse{
-		Text:         publicText,
-		Model:        oResp.Model,
-		Provider:     Name,
-		LatencyMS:    latency,
-		PromptTokens: promptTokens,
-		OutputTokens: outputTokens,
+		Text:            publicText,
+		Model:           oResp.Model,
+		Provider:        Name,
+		LatencyMS:       latency,
+		PromptTokens:    promptTokens,
+		OutputTokens:    outputTokens,
+		ThinkingChars:   len(oResp.Thinking),
+		EffortRequested: effortRequested,
+		EffortObserved:  effortObserved,
 		Raw: map[string]any{
 			"prompt_eval_count": oResp.PromptEvalCount,
 			"eval_count":        oResp.EvalCount,
