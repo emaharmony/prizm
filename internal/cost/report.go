@@ -122,7 +122,7 @@ func usageFromEvent(evt event.Event) *TokenUsage {
 			costUSD = EstimateCost(model, total)
 		}
 	}
-	return &TokenUsage{PromptTokens: prompt, CompletionTokens: output, TotalTokens: total, EstimatedCostUsd: costUSD}
+	return &TokenUsage{PromptTokens: prompt, CompletionTokens: output, TotalTokens: total, EstimatedCostUsd: costUSD, CostKnown: HasPricing(model)}
 }
 
 // intField extracts a non-negative int from a payload value that may arrive as
