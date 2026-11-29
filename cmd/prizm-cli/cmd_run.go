@@ -49,6 +49,9 @@ type runConfig struct {
 	MaxTokens    int               // Maximum output tokens
 	Timeout      time.Duration     // LLM request timeout
 	DryRunPrompt bool              // Build prompt but skip LLM call
+	// ReasoningEffort optionally names a thinking level (low|high|max). Empty =
+	// provider default. Mirrored into runConfig → RunConfig → events.
+	ReasoningEffort string
 }
 
 // executeRun creates a runner with the given config and runs the full pipeline.
@@ -79,6 +82,7 @@ func executeRun(cfg runConfig) {
 		MaxTokens:        cfg.MaxTokens,
 		Timeout:          cfg.Timeout,
 		DryRunPrompt:     cfg.DryRunPrompt,
+		ReasoningEffort:  cfg.ReasoningEffort,
 	})
 
 	result, err := runner.Run()

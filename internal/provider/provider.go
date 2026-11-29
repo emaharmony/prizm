@@ -91,6 +91,11 @@ type GenerateRequest struct {
 	Model         string  `json:"model"`
 	Temperature   float64 `json:"temperature"`
 	MaxTokens     int     `json:"max_tokens"`
+	// ReasoningEffort optionally selects a model-supported named thinking level
+	// (e.g. low|high|max for GLM-5.3-family models). Empty string preserves the
+	// provider default. Providers reject unsupported values explicitly rather
+	// than silently mapping them.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // GenerateResponse is the result from a provider's Generate call.

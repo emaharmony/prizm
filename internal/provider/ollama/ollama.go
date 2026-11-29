@@ -62,7 +62,7 @@ type generateRequest struct {
 	Model   string          `json:"model"`
 	Prompt  string          `json:"prompt"`
 	Stream  bool            `json:"stream"`
-	Think   *bool           `json:"think,omitempty"`
+	Think   any             `json:"think,omitempty"`
 	Options generateOptions `json:"options,omitempty"`
 }
 
@@ -91,11 +91,24 @@ func (o *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (
 		Model:  req.Model,
 		Prompt: req.Prompt,
 		Stream: false,
-		Think:  boolPtr(false), // disable thinking for simple generate calls
 		Options: generateOptions{
 			Temperature: req.Temperature,
 			NumPredict:  req.MaxTokens,
 		},
+	}
+	// Reasoning effort (R9): when a caller names a thinking level, send it as
+	// the `think` value. GLM-5.3-family models accept low|high|max (their Ollama
+	// contract errors on other values — surfaced here as a request failure);
+	// string think values are accepted by the /api/generate endpoint for all
+	// reasoning-hybrid models (verified 2026-11-29: glm-5.3-flash, kimi-k2.6).
+	// Without an effort, thinking stays disabled exactly as before this change.
+	if effort := strings.TrimSpace(req.ReasoningEffort); effort != "" {
+		if strings.ContainsAny(effort, "{}[]\" ") || strings.Contains(effort, "=") {
+			return provider.GenerateResponse{}, fmt.Errorf("ollama: reasoning effort %q is not a valid level name", effort)
+		}
+		body.Think = effort
+	} else {
+		body.Think = boolPtr(false) // disable thinking for simple generate calls
 	}
 
 	bodyBytes, err := json.Marshal(body)
