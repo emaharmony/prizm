@@ -123,6 +123,23 @@ func (p *Pricer) EstimateCost(model string, totalTokens int) float64 {
 // pricing for completion tokens. Unknown models return 0.0 (assumed local/free).
 // A model priced for input but missing an output price falls back to its input
 // price for completion tokens.
+
+// HasPricing reports whether any pricing data is known for a model.
+// Unknown pricing must be surfaced as UNKNOWN (not free) in cost reports.
+func (p *Pricer) HasPricing(model string) bool {
+	_, in := p.input[model]
+	_, out := p.output[model]
+	return in || out
+}
+
+// HasPricing reports whether any pricing data is known for a model.
+func HasPricing(model string) bool {
+	defaultPricerMu.RLock()
+	p := defaultPricer
+	defaultPricerMu.RUnlock()
+	return p.HasPricing(model)
+}
+
 func (p *Pricer) EstimateCostSplit(model string, promptTokens, completionTokens int) float64 {
 	inPer1K, ok := p.input[model]
 	if !ok {
