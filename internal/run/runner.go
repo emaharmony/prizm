@@ -470,6 +470,11 @@ func (r *Runner) Run() (*RunResult, error) {
 		"text_length":      len(genResp.Text),
 		"requested_effort": r.config.ReasoningEffort,
 		"resolved_effort":  resolvedEffort,
+		// provider-confirmed observable (Batch 7 §1): nonzero thinking_chars
+		// corroborates the effort CHANGED server behavior. Absence is recorded
+		// as 0; never infer effect from HTTP status alone.
+		"thinking_chars":  genResp.ThinkingChars,
+		"effort_observed": genResp.EffortObserved,
 	}, llmReqEvt.ID)
 
 	// 10b. V3: Parse LLM output for tool requests
