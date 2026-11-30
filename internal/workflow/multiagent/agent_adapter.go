@@ -1,6 +1,8 @@
 package multiagent
 
 import (
+	"os"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -458,6 +460,14 @@ func BuildRolePrompt(request RoleRunRequest) (string, error) {
 	return buildRolePromptForProposalTool(request, "apply_patch_proposal")
 }
 
+// nativeEditLaneEnabled mirrors the executor's env gate (the lane is enabled
+// per deployment, not per-request): when on, prompt instructions must teach
+// the structured intent form, not the unified-diff form.
+func nativeEditLaneEnabled() bool {
+	value, ok := os.LookupEnv("PRIZM_SUBAGENT_NATIVE_EDIT")
+	return ok && value == "1"
+}
+
 func buildRolePromptForProposalTool(request RoleRunRequest, proposalTool string) (string, error) {
 	handoffJSON := "null"
 	if request.Run.IncomingHandoff != nil {
@@ -500,6 +510,13 @@ func buildRolePromptForProposalTool(request RoleRunRequest, proposalTool string)
 	if request.Run.CurrentRole == RoleDeveloper {
 		if proposalTool == "sandbox_propose_artifact" {
 			prompt += "\n\nDEVELOPER TOOL PROTOCOL: Before returning the developer role-schema JSON, emit exactly one separate JSON tool_request for sandbox_propose_artifact with an empty input object. Do not include a host path, artifact path, patch, or base_sha. Do not combine the tool request with the role-schema JSON. After Prizm returns the tool result, return only the developer role-schema JSON."
+		} else if nativeEditLaneEnabled() {
+			// Native-edit lane (Batch 11/12): the authorized input form is the
+			// structured edit intent — the unified-diff instruction actively
+			// fought the intent lane (models merged protocols; Run 4 preflight
+			// repro). The executor (subagent_worker execFn) validates the
+			// same intent envelope downstream; authorization stays there.
+			prompt += "\n\nDEVELOPER TOOL PROTOCOL: Before returning the developer role-schema JSON, emit exactly one separate JSON tool_request for apply_patch_proposal whose input is EXACTLY {\"path\": <target file>, \"edits\": [{\"find\": <exact current text from the provided source>, \"replace\": <new text>}]}. Do NOT send a unified diff, patch, or base_sha. Do not combine the tool request with the role-schema JSON. After Prizm returns the tool result, return only the developer role-schema JSON."
 		} else {
 			prompt += "\n\nDEVELOPER TOOL PROTOCOL: Before returning the developer role-schema JSON, emit exactly one separate JSON tool_request for apply_patch_proposal. Its input must contain the complete unified diff in patch and the exact observed git HEAD in base_sha. Do not combine the tool request with the role-schema JSON. After Prizm returns the tool result, return only the developer role-schema JSON."
 		}
