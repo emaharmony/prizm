@@ -495,11 +495,12 @@ func startSubAgentWorker(nc *nats.Conn, providers *provider.ProviderRegistry, ex
 		worktreeRoot = filepath.Join(root, ".prizm", "worktrees")
 	}
 	backend := &subAgentBackend{providers: providers, exec: exec, toolReg: toolReg, protectedBranch: cfg.ProtectedBranch(), worktreeRoot: worktreeRoot, sandboxMode: os.Getenv("PRIZM_SUBAGENT_SANDBOX") == "oci"}
+	gatedBackend := maybeGateBackend(backend)
 	if len(eventSinkFactory) > 0 {
 		backend.SetToolEventSinkFactory(eventSinkFactory[0])
 	}
 	runner := subagent.NewLoopRunner(subagent.LoopRunnerConfig{
-		Backend: backend,
+		Backend: gatedBackend,
 		// Per-agent tool scoping: keep each sub-agent in its role lane (only
 		// "code"-capable agents may mutate/git-write/use MCP build tools).
 		Scope: subagent.DefaultToolScope(),

@@ -324,6 +324,12 @@ func (r *LoopRunner) Run(ctx context.Context, packet v2.TaskPacket, runtime Agen
 		totalCompletion += turn.CompletionTokens
 		lastPromptTokens, lastCompletionTokens = turn.PromptTokens, turn.CompletionTokens
 		if err != nil {
+			// Budget-gate refusals must survive as terminal budget_exhausted,
+			// not be reclassified as provider failures.
+			var gateRefusal *SafeFailureError
+			if errors.As(err, &gateRefusal) && gateRefusal.Code == "budget_exhausted" {
+				return usage(RunResult{}), gateRefusal
+			}
 			failure := &SafeFailureError{Code: "provider_turn_failed"}
 			if errors.Is(err, provider.ErrQuotaExhausted) {
 				failure.Code = "provider_quota_exhausted"

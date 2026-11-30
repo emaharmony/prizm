@@ -392,7 +392,7 @@ func buildLiveReferenceComponents(runDir, configPath string, manifest referenceW
 		toolInfos = append(toolInfos, sandboxApprovalToolInfos()...)
 	}
 	loop := subagent.NewLoopRunner(subagent.LoopRunnerConfig{
-		Backend:                 backend,
+		Backend:                 maybeGateBackend(backend),
 		Scope:                   subagent.DefaultToolScope(),
 		FinalReplyReserveTokens: 0,
 		SystemPrompt: func(_ v2.TaskPacket, runtime subagent.AgentRuntime) string {

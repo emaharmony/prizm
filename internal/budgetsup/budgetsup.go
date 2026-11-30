@@ -249,6 +249,59 @@ func (s *Supervisor) Snapshot() (attempts, reserved int, in, ot int64, unknown i
 // error must be paired with exactly one Complete or Cancel.
 type ReservationID = int
 
+// State is a JSON-serializable snapshot of the supervisor ledger. Restarted
+// processes Load it to avoid silently resetting the tranche ledger.
+type State struct {
+	Attempts   int       `json:"attempts"`
+	In         int64     `json:"input_tokens"`
+	Out        int64     `json:"output_tokens"`
+	Unknown    int       `json:"unknown_usage_events"`
+	Stopped    bool      `json:"stopped"`
+	StopReason string    `json:"stop_reason,omitempty"`
+	StartedAt  time.Time `json:"started_at"`
+}
+
+// SnapshotState returns the durable ledger state (stopped/reserved excluded:
+// in-flight reservations die with the process and are re-projected after
+// restart, never forgotten — they count toward attempts when re-admitted).
+func (s *Supervisor) SnapshotState() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return State{
+		Attempts: s.attempts, In: s.in, Out: s.ot, Unknown: s.unknownN,
+		Stopped: s.stopped, StopReason: s.stopWhy, StartedAt: s.started,
+	}
+}
+
+// Restore applies a previously saved state into this supervisor: totals and
+// stop decision are merged (max for attempts/tokens so neither process
+// undercounts); future admissions are refused if the restored state stopped.
+func (s *Supervisor) Restore(prev State) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if prev.Attempts > s.attempts {
+		s.attempts = prev.Attempts
+	}
+	if prev.In > s.in {
+		s.in = prev.In
+	}
+	if prev.Out > s.ot {
+		s.ot = prev.Out
+	}
+	if prev.Unknown > s.unknownN {
+		s.unknownN = prev.Unknown
+	}
+	if !prev.StartedAt.IsZero() && prev.StartedAt.Before(s.started) {
+		s.started = prev.StartedAt
+	}
+	if prev.Stopped {
+		s.stopped = true
+		if prev.StopReason != "" {
+			s.stopWhy = prev.StopReason
+		}
+	}
+}
+
 // ReserveWithID is Reserve returning the reservation identity.
 func (s *Supervisor) ReserveWithID() (int, error) {
 	if err := s.Reserve(); err != nil {
