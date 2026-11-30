@@ -20,6 +20,7 @@ func TestSessionRestartContinuesLedger(t *testing.T) {
 	s1.Complete(id, Usage{InputTokens: 3000, OutputTokens: 400})
 
 	// "Restart": a fresh process opens the same ledger path.
+	s1.Close()
 	s2, err := OpenSession(path, limits)
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +44,7 @@ func TestSessionStopPersistsAcrossRestart(t *testing.T) {
 	if err := s1.Reserve(); err != ErrBudgetExhausted {
 		t.Fatal("expected refusal")
 	}
+	s1.Close()
 	s2, _ := OpenSession(path, limits)
 	if err := s2.Reserve(); err != ErrBudgetExhausted {
 		t.Fatalf("stop reason lost across restart: %v", err)
@@ -59,6 +61,7 @@ func TestSessionCorruptLedgerStopsAdmission(t *testing.T) {
 	if err := s1.Reserve(); err != nil {
 		t.Fatal(err)
 	}
+	s1.Close()
 	if werr := writeFile(path, []byte("{not json")); werr != nil {
 		t.Fatal(werr)
 	}
@@ -116,6 +119,7 @@ func TestSessionDeadlinePersists(t *testing.T) {
 	if err := s1.Reserve(); err != ErrBudgetExhausted {
 		t.Fatal("deadline must refuse")
 	}
+	s1.Close()
 	s2, _ := OpenSession(path, Limits{MaxAttempts: 10, MaxInputTokens: -1, MaxOutputTokens: -1, WallClock: time.Hour})
 	if err := s2.Reserve(); err != ErrBudgetExhausted {
 		t.Fatal("deadline stop must persist across restart")
