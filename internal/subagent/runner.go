@@ -784,9 +784,29 @@ type sourceCoverage struct {
 
 type malformedProposalDiffError struct{}
 
+// malformedProposalDiffError optionally carries the bounded structural rule
+// and detail from gitx.DiagnosePatch. Detail is model-facing-safe: derived
+// only from unified-diff syntax, never from file or provider content.
+type diagnosedProposalDiff struct {
+	malformedProposalDiffError
+	Rule   string
+	Detail string
+}
+
+func (e *diagnosedProposalDiff) Error() string { return "subagent: malformed proposal diff (" + e.Rule + ")" }
+
+// Unwrap exposes the embedded typed category so errors.As matches both the
+// pointer form and the legacy value form at parser boundaries.
+func (e *diagnosedProposalDiff) Unwrap() error { return e.malformedProposalDiffError }
+
 func (malformedProposalDiffError) Error() string { return "subagent: malformed proposal diff" }
 
 func proposalCoverageFailure(err error) *SafeFailureError {
+	var diag *diagnosedProposalDiff
+	if errors.As(err, &diag) {
+		failure := &SafeFailureError{Code: "invalid_proposal_diff", DiagRule: diag.Rule, DiagDetail: diag.Detail}
+		return failure
+	}
 	var malformed malformedProposalDiffError
 	if errors.As(err, &malformed) {
 		return &SafeFailureError{Code: "invalid_proposal_diff"}
@@ -815,6 +835,13 @@ func (c *sourceCoverage) recordRead(result string) error {
 func (c *sourceCoverage) missingPatchContext(patch string) ([]gitx.PatchSourceRange, error) {
 	ranges, err := gitx.PatchSourceRanges(patch)
 	if err != nil {
+		// Option A (Batch 8): attach a bounded deterministic diagnostic so the
+		// retry feedback can name the exact structural defect. The diagnostic is
+		// derived only from the patch text; no provider or file content.
+		diag := gitx.DiagnosePatch(patch)
+		if diag != nil {
+			return nil, &diagnosedProposalDiff{Rule: diag.Rule, Detail: diag.Detail}
+		}
 		return nil, malformedProposalDiffError{}
 	}
 	missing := make([]gitx.PatchSourceRange, 0)
