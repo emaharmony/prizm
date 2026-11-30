@@ -220,3 +220,32 @@ type unreconciledRunner struct{}
 func (unreconciledRunner) RunRole(context.Context, RoleRunRequest) (RoleRunResult, error) {
 	return RoleRunResult{}, errors.New("unused")
 }
+
+// §4 gate (the run_01M8PH4RN4M53F6FBQA20CDAPK class, now durable-first): a
+// record ALREADY pausing for execution_reconciliation re-verifies workspace
+// evidence on resume; a proven-applied mutation converts to the approved-task
+// pipeline instead of re-pausing forever. No re-application, no model call.
+func TestResumeOfReconciliationPauseHealsProvenAppliedMutation(t *testing.T) {
+	env := newDurableTestEnvironment(t)
+	record := seededPausedRecord(t, env, "run-recovery-resume")
+	runtimeReconciledPause(t, env, record)
+	stored, loadErr := env.store.Load(context.Background(), "run-recovery-resume")
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if stored.Waiting == nil || stored.Waiting.Kind != "proposal_approval" {
+		t.Fatalf("resume must heal into proposal_approval, got %#v", stored.Waiting)
+	}
+	if stored.ApprovedTask == nil || len(stored.ApprovedTask.Proposals) == 0 {
+		t.Fatal("approved task must carry the reconciled proposals")
+	}
+	if stored.PendingTransition != nil {
+		t.Fatalf("no re-application or transition before approval: %#v", stored.PendingTransition)
+	}
+}
+
+func runtimeReconciledPause(t *testing.T, env durableTestEnvironment, record DurableRun) {
+	t.Helper()
+	rt, _ := recoveryRuntime(t, env, validRecoveryRefs(), &stubProposalLifecycle{mode: reconApplied})
+	_, _ = rt.drive(context.Background(), record, false)
+}
