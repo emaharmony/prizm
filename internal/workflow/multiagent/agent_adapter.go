@@ -25,6 +25,7 @@ type AgentRoleRunner struct {
 	proposals             ProposalResolver
 	patchBase             func(context.Context, string) (string, error)
 	sandboxApprovalBridge bool
+	promptEditor          func(request RoleRunRequest, prompt string) string
 	events                EventSink
 	now                   func() time.Time
 }
@@ -45,6 +46,11 @@ type AgentRoleRunnerOptions struct {
 	PatchBase             func(context.Context, string) (string, error)
 	SandboxApprovalBridge bool
 	Clock                 func() time.Time
+	// PromptEditor optionally rewrites the composed role prompt before the
+	// execution (e.g. compact reviewer evidence-package injection). It must
+	// be deterministic, bounded, and never change the role or the schema
+	// instruction semantics (Batch 12 Run-3 wiring).
+	PromptEditor func(request RoleRunRequest, prompt string) string
 }
 
 // NewAgentRoleRunner creates the real Prism agent adapter.
@@ -75,6 +81,7 @@ func NewAgentRoleRunner(options AgentRoleRunnerOptions) (*AgentRoleRunner, error
 		proposals:             options.Proposals,
 		patchBase:             patchBase,
 		sandboxApprovalBridge: options.SandboxApprovalBridge,
+		promptEditor:          options.PromptEditor,
 		now:                   now,
 	}, nil
 }
@@ -149,6 +156,9 @@ func (r *AgentRoleRunner) RunRole(
 	prompt, err := buildRolePromptForProposalTool(request, proposalTool)
 	if err != nil {
 		return RoleRunResult{}, err
+	}
+	if r.promptEditor != nil {
+		prompt = r.promptEditor(request, prompt)
 	}
 	finalResponseContract, err := roleSchemaInstructionForRequest(request)
 	if err != nil {

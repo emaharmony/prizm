@@ -418,6 +418,7 @@ func buildLiveReferenceComponents(runDir, configPath string, manifest referenceW
 		Validation:            validationRunner,
 		Proposals:             approvalProposalResolver{store: approvalStore, workspace: manifest.WorkspacePath},
 		SandboxApprovalBridge: backend.sandboxApprovalMode,
+		PromptEditor:          reviewerCompactEditor(runDir, "Acceptance criteria as pre-authorized in the run input (authoritative): go test ./... passes; intended behavior change per the canonical patch."),
 	})
 	if err != nil {
 		return nil, err
