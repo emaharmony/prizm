@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/emaharmony/prizm/internal/cost"
+	"github.com/emaharmony/prizm/internal/event"
 	"github.com/emaharmony/prizm/internal/gitx"
 	"github.com/emaharmony/prizm/internal/subagent"
 	v2 "github.com/emaharmony/prizm/internal/workflow/v2"
@@ -19,6 +20,14 @@ import (
 type SubagentExecutor struct {
 	Runner                subagent.TaskRunner
 	SandboxApprovalBridge bool
+	// TurnUsageStore optionally persists one bounded usage event per provider
+	// turn (Batch 11 telemetry gate). Nil = no per-turn telemetry.
+	TurnUsageStore TurnUsageStore
+}
+
+// TurnUsageStore persists a durable event (satisfied by event stores).
+type TurnUsageStore interface {
+	Store(ctx context.Context, event event.Event) error
 }
 
 // ExecuteAgent implements AgentExecutor.
@@ -69,7 +78,7 @@ func (e SubagentExecutor) ExecuteAgent(
 	if e.SandboxApprovalBridge && request.Role == RoleDeveloper && hasCapability(request.Profile.Capabilities, "code") {
 		allowedTools = appendUnique(allowedTools, "sandbox_exec", "sandbox_propose_artifact")
 	}
-	result, err := e.Runner.Run(ctx, v2.TaskPacket{
+	packet := v2.TaskPacket{
 		Type:                         "task_delegation",
 		TargetAgent:                  request.Profile.ID,
 		TaskID:                       executionTaskID(request),
@@ -82,7 +91,8 @@ func (e SubagentExecutor) ExecuteAgent(
 		FinalReplyMaxTokens:          request.FinalReplyMaxTokens,
 		Deadline:                     deadlineValue,
 		MaxTokens:                    maxTokens,
-	}, subagent.AgentRuntime{
+	}
+	agentRuntime := subagent.AgentRuntime{
 		AgentID:             request.Profile.ID,
 		Provider:            request.Profile.Provider,
 		Model:               request.Profile.Model,
@@ -99,7 +109,44 @@ func (e SubagentExecutor) ExecuteAgent(
 		Role:                string(request.Role),
 		RetryHooks:          subagentRetryHooks{handle: request.RetryHandle},
 		ToolEventSink:       subagentToolSink{sink: request.ToolEventSink}.emit,
-	})
+	}
+	if e.TurnUsageStore != nil {
+		store := e.TurnUsageStore
+		agentRuntime.TurnUsageSink = func(u subagent.TurnUsage) {
+			payload := map[string]any{
+				"run_id":      request.RunID,
+				"workflow_id": request.WorkflowID,
+				"role":        string(request.Role),
+				"attempt_id":  u.AttemptID,
+				"turn":        u.Turn,
+				"stage":       u.Stage,
+				"model":       u.Model,
+				"usage_known": u.UsageKnown,
+				"tool_turn":   u.ToolTurn,
+			}
+			if u.RetryReason != "" {
+				payload["retry_reason"] = u.RetryReason
+			}
+			if u.UsageKnown {
+				payload["prompt_tokens"] = u.PromptTokens
+				payload["completion_tokens"] = u.CompletionTokens
+			} else {
+				payload["unknown_usage"] = true
+			}
+			if u.RequestedEffort != "" {
+				payload["requested_effort"] = u.RequestedEffort
+			}
+			evt := event.Event{
+				Type:          event.EventMultiAgentRoleTurnUsage,
+				Source:        "multiagent",
+				Timestamp:     time.Now().UTC().Format(time.RFC3339Nano),
+				CorrelationID: request.RunID,
+				Payload:       payload,
+			}
+			_ = store.Store(ctx, evt)
+		}
+	}
+	result, err := e.Runner.Run(ctx, packet, agentRuntime)
 
 	executionResult := AgentExecutionResult{
 		Output:    result.Summary,

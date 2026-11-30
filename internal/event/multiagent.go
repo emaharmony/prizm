@@ -159,3 +159,7 @@ type MultiAgentBudgetEventPayload struct {
 	Role       string `json:"role,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 }
+
+// EventMultiAgentRoleTurnUsage records per-turn provider usage for a
+// delegated role: bounded, structured, no content. Batch 11 telemetry gate.
+const EventMultiAgentRoleTurnUsage = "prism.workflow.multi_agent.role.turn_usage"

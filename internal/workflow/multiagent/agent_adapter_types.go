@@ -184,6 +184,7 @@ func (f ValidationRunnerFunc) RunValidation(
 // agent execution seam.
 type AgentExecutionRequest struct {
 	RunID                        string
+	WorkflowID                   string
 	TaskID                       string
 	ExecutionKey                 string
 	Role                         Role

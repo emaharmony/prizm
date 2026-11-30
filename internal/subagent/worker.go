@@ -45,6 +45,10 @@ type AgentRuntime struct {
 	// runner is executing a graph role. They remain nil for legacy/v2 workers.
 	RetryHooks    RetryHooks
 	ToolEventSink ToolEventSink
+	// TurnUsageSink is an optional per-turn usage telemetry hook (Batch 11).
+	// Nil = no telemetry. Receives bounded, structured usage facts only —
+	// never prompt/response content.
+	TurnUsageSink TurnUsageSink
 }
 
 // AgentResolver resolves an agent id to its runtime. ok is false when the id is

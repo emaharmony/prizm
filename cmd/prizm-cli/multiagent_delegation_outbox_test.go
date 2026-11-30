@@ -127,7 +127,7 @@ func TestCLIGraphRunUsesInlineRoleRunnerWhileGraphDelegationIsDisabled(t *testin
 		t.Fatal(err)
 	}
 	manifest := referenceWorkflowManifest{SchemaVersion: referenceManifestSchemaVersion, RunID: "run-cli-inline", WorkflowID: registered.WorkflowID, WorkflowVersion: registered.Version, DefinitionDBPath: definitionDB}
-	runtime, err := openReferenceRuntimeWithInteraction(runDir, manifest, graphInlineTestRunner{}, nil, nil)
+	runtime, err := openReferenceRuntimeWithInteraction(runDir, manifest, graphInlineTestRunner{}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

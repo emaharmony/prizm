@@ -153,6 +153,7 @@ func (r *AgentRoleRunner) RunRole(
 	defer cancelExecution()
 	executionRequest := AgentExecutionRequest{
 		RunID:                 request.Run.RunID,
+		WorkflowID:            request.Run.WorkflowID,
 		TaskID:                request.Run.Task.ID,
 		ExecutionKey:          request.Run.ExecutionKey,
 		Role:                  request.Run.CurrentRole,
@@ -415,7 +416,7 @@ func (r *AgentRoleRunner) Reflect(ctx context.Context, request ReflectionRequest
 	}
 	defer cancelExecution()
 	execution, err := r.executor.ExecuteAgent(executionContext, AgentExecutionRequest{
-		RunID: request.Run.RunID, TaskID: request.Run.Task.ID, ExecutionKey: request.Run.ExecutionKey,
+		RunID: request.Run.RunID, WorkflowID: request.Run.WorkflowID, TaskID: request.Run.Task.ID, ExecutionKey: request.Run.ExecutionKey,
 		Role: RoleReflector, Visit: request.Run.Visit, Profile: profile, Prompt: prompt,
 		Workspace: workspace, AllowedTools: append([]string(nil), request.RoleConfig.AllowedTools...),
 		RequiredCapabilities: append([]string(nil), request.RoleConfig.Capabilities...),

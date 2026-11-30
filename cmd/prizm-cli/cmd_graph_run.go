@@ -304,7 +304,7 @@ func (g *graphRunStarter) StartRun(
 		if manifest.WorkflowID != reg.WorkflowID || manifest.WorkflowVersion != reg.Version {
 			return "", multiagent.ErrRequestIdentityConflict
 		}
-		rt, openErr := openReferenceRuntimeWithInteraction(g.runDir, manifest, unavailableRoleRunner{}, nil, nil)
+		rt, openErr := openReferenceRuntimeWithInteraction(g.runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 		if openErr != nil {
 			return "", openErr
 		}
@@ -325,7 +325,7 @@ func (g *graphRunStarter) StartRun(
 	if err != nil {
 		return "", err
 	}
-	acceptingRuntime, err := openReferenceRuntimeWithInteraction(g.runDir, manifest, unavailableRoleRunner{}, nil, nil)
+	acceptingRuntime, err := openReferenceRuntimeWithInteraction(g.runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 	if err != nil {
 		return "", err
 	}
@@ -359,7 +359,7 @@ func driveAcceptedGraphRun(runDir, runID, configPath string) {
 		// An accepted request must reach a durable outcome even when provider
 		// setup is unavailable. The inspection runner supplies a deterministic
 		// execution-unavailable failure through the normal runtime transition.
-		rt, err = openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+		rt, err = openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 		if err != nil {
 			log.Printf("[WARN] graph run %s cannot persist setup failure: %v", runID, err)
 			return

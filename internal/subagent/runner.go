@@ -136,6 +136,34 @@ func NewLoopRunner(cfg LoopRunnerConfig) *LoopRunner {
 // the Worker) when the agent cannot be bound, a tool fails hard, or the task
 // does not complete within its iteration/token budget. Context cancellation
 // (the Worker's deadline) is honored between turns.
+
+// emitTurnUsage reports one turn's bounded usage to the optional telemetry
+// sink. Failure paths pass UsageKnown=false (explicit unknown), never zero.
+func (r *LoopRunner) emitTurnUsage(runtime AgentRuntime, modelAttemptID string, turnNo int, phase TurnPhase, turn Turn, latencyMS int64, err error, turnWasToolTurn bool) {
+	if runtime.TurnUsageSink == nil {
+		return
+	}
+	u := TurnUsage{
+		Role:             runtime.Role,
+		AttemptID:        modelAttemptID,
+		Turn:             turnNo,
+		Stage:            string(phase),
+		Model:            runtime.Model,
+		RequestedEffort:  runtime.ReasoningEffort,
+		PromptTokens:     turn.PromptTokens,
+		CompletionTokens: turn.CompletionTokens,
+		UsageKnown:       err == nil && (turn.PromptTokens > 0 || turn.CompletionTokens > 0),
+		ToolTurn:         err == nil && turnWasToolTurn,
+	}
+	if err != nil {
+		var safe *SafeFailureError
+		if errors.As(err, &safe) {
+			u.RetryReason = safe.Code
+		}
+	}
+	runtime.TurnUsageSink(u)
+}
+
 func (r *LoopRunner) Run(ctx context.Context, packet v2.TaskPacket, runtime AgentRuntime) (RunResult, error) {
 	llm, parse, exec, err := r.backend.Bind(runtime)
 	if err != nil {
@@ -324,6 +352,8 @@ func (r *LoopRunner) Run(ctx context.Context, packet v2.TaskPacket, runtime Agen
 		totalCompletion += turn.CompletionTokens
 		lastPromptTokens, lastCompletionTokens = turn.PromptTokens, turn.CompletionTokens
 		if err != nil {
+			// Usage unknown at failure: report explicit unknown (never zero).
+			r.emitTurnUsage(runtime, modelAttemptID, i+1, phase, turn, 0, err, false)
 			// Budget-gate refusals must survive as terminal budget_exhausted,
 			// not be reclassified as provider failures.
 			var gateRefusal *SafeFailureError
@@ -357,6 +387,7 @@ func (r *LoopRunner) Run(ctx context.Context, packet v2.TaskPacket, runtime Agen
 		}
 
 		action := parse(turn.Text)
+		r.emitTurnUsage(runtime, modelAttemptID, i+1, phase, turn, 0, nil, !action.Final)
 		log.Printf("[SUBAGENT] task=%s turn=%d response_bytes=%d response_json_valid=%t action_content_bytes=%d prompt_tokens=%d completion_tokens=%d action=%s tool=%q",
 			packet.TaskID, i+1, len(turn.Text), json.Valid([]byte(strings.TrimSpace(turn.Text))), len(action.Content), turn.PromptTokens, turn.CompletionTokens, classifyAction(turn.Text, action), action.Tool)
 		if action.Final {
@@ -799,7 +830,9 @@ type diagnosedProposalDiff struct {
 	Detail string
 }
 
-func (e *diagnosedProposalDiff) Error() string { return "subagent: malformed proposal diff (" + e.Rule + ")" }
+func (e *diagnosedProposalDiff) Error() string {
+	return "subagent: malformed proposal diff (" + e.Rule + ")"
+}
 
 // Unwrap exposes the embedded typed category so errors.As matches both the
 // pointer form and the legacy value form at parser boundaries.
