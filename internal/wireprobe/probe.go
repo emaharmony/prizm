@@ -1,4 +1,4 @@
-package main
+package wireprobe
 
 import (
 	"context"
@@ -65,7 +65,7 @@ type ChatGenerator interface {
 // cover this path (it wraps the multi-agent llm closure only), so the probe
 // carries its own supervised reservation — same ledger, same floors.
 // No second model turn runs; the fixture tool is never executed.
-func runWireProbe(ctx context.Context, gen ChatGenerator, gate *budgetsup.Session, model, effort string, maxTokens int, timeout time.Duration) (*WireProbeResult, error) {
+func RunWireProbe(ctx context.Context, gen ChatGenerator, gate *budgetsup.Session, model, effort string, maxTokens int, timeout time.Duration) (*WireProbeResult, error) {
 	res := &WireProbeResult{StartedAt: time.Now(), Model: model, EndpointType: "ollama-chat", ReasoningEffort: effort, SecondTurnRan: false}
 	id, rerr := gate.ReserveWithID()
 	if rerr != nil {

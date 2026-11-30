@@ -266,4 +266,3 @@ func fwSplitClauses(s string) []string {
 	}
 	return out
 }
-

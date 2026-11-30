@@ -1,4 +1,4 @@
-package main
+package wireprobe
 
 import (
 	"context"
@@ -36,7 +36,7 @@ func TestWireProbeAdmittedAndValidated(t *testing.T) {
 		ToolCalls: []provider.ToolCall{{Function: provider.FunctionCall{Name: "fixture_read", Arguments: map[string]any{"name": "alpha"}}}},
 		Raw:       map[string]any{"thinking": "short"},
 	}}
-	res, err := runWireProbe(context.Background(), gen, gate, "glm-5.3-flash:cloud", "low", 512, time.Minute)
+	res, err := RunWireProbe(context.Background(), gen, gate, "glm-5.3-flash:cloud", "low", 512, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestWireProbeAdmittedAndValidated(t *testing.T) {
 func TestWireProbeErrorReconcilesUnknownFloors(t *testing.T) {
 	gate := newProbeGate(t, t.TempDir()+"/ledger.json", 1)
 	gen := &fakeProbeGen{err: errors.New("boom")}
-	res, err := runWireProbe(context.Background(), gen, gate, "glm-5.3-flash:cloud", "low", 512, time.Minute)
+	res, err := RunWireProbe(context.Background(), gen, gate, "glm-5.3-flash:cloud", "low", 512, time.Minute)
 	if err == nil {
 		t.Fatal("expected error surfaced")
 	}
@@ -71,14 +71,14 @@ func TestWireProbeNotAdmittedWhenBudgetSpent(t *testing.T) {
 	path := t.TempDir() + "/ledger.json"
 	gate := newProbeGate(t, path, 1)
 	gen := &fakeProbeGen{resp: provider.ChatGenerateResponse{PromptTokens: 10}}
-	if _, err := runWireProbe(context.Background(), gen, gate, "m", "low", 1, time.Minute); err != nil {
+	if _, err := RunWireProbe(context.Background(), gen, gate, "m", "low", 1, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	// Restart-safe: reopen the ledger, budget spent → second probe refused.
 	gate2 := newProbeGate(t, path, 1)
 	calls := 0
 	counting := &probeCountingGen{inner: gen, counter: &calls}
-	if _, err := runWireProbe(context.Background(), counting, gate2, "m", "low", 1, time.Minute); err == nil {
+	if _, err := RunWireProbe(context.Background(), counting, gate2, "m", "low", 1, time.Minute); err == nil {
 		t.Fatal("second probe must be refused by the ledger")
 	}
 	if calls != 0 {
