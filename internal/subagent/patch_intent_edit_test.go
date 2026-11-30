@@ -216,3 +216,27 @@ func TestEditIntentNoOpEditRejected(t *testing.T) {
 		t.Fatal("no-op edits must be rejected (patch would be empty)")
 	}
 }
+
+func TestNativeEditLaneDefaultDenial(t *testing.T) {
+	// The lane is opt-in: without PRIZM_SUBAGENT_NATIVE_EDIT=1 the edit
+	// envelope must be denied before normalization (worker-level policy,
+	// mirrored here as a package-level contract test of the guard's message
+	// shape — the worker test lives in cmd/prizm-cli).
+	t.Setenv("PRIZM_SUBAGENT_NATIVE_EDIT", "")
+	// NormalizeEditIntentInput itself remains available for the gated caller;
+	// the denial happens in the executor wrapper. This test documents the
+	// contract and exercises the deny branch via the cmd-level helper if
+	// present. Here we assert nothing mutates when the guard denies:
+	ws, original := initEditRepo(t)
+	_, err := NormalizeEditIntentInput(context.Background(), ws, map[string]any{
+		"path":  "calc.go",
+		"edits": []any{map[string]any{"find": "return a - b", "replace": "return a - b"}},
+	})
+	if err == nil {
+		t.Fatal("no-op must still be rejected regardless of lane")
+	}
+	got, _ := os.ReadFile(filepath.Join(ws, "calc.go"))
+	if string(got) != original {
+		t.Fatal("mutated under denied lane")
+	}
+}

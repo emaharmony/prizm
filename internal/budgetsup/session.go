@@ -11,8 +11,9 @@ import (
 // process resumes the same tranche accounting instead of silently resetting
 // it. The file also persists the stop reason for post-run disclosure.
 type Session struct {
-	sup  *Supervisor
-	path string
+	sup   *Supervisor
+	path  string
+	lockF *os.File
 }
 
 // SessionLimits is the on-disk envelope: limits plus the ledger state.
@@ -28,8 +29,12 @@ func OpenSession(path string, limits Limits) (*Session, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
+	lockF, err := acquireLedgerLock(path)
+	if err != nil {
+		return nil, err
+	}
 	sup := New(limits)
-	s := &Session{sup: sup, path: path}
+	s := &Session{sup: sup, path: path, lockF: lockF}
 	raw, err := os.ReadFile(path)
 	if errorsIsNotExist(err) {
 		if werr := s.saveLocked(); werr != nil {
@@ -108,6 +113,17 @@ func (s *Session) Cancel(id int) {
 func (s *Session) Stop(reason string) {
 	s.sup.Stop(reason)
 	s.saveLockedAsync()
+}
+
+// Close releases the ledger file lock. The Session must not be used after
+// Close; a subsequent OpenSession (same or other process) then owns it.
+func (s *Session) Close() error {
+	if s.lockF == nil {
+		return nil
+	}
+	err := releaseLedgerLock(s.lockF)
+	s.lockF = nil
+	return err
 }
 
 // Supervisor exposes the underlying supervisor for snapshots/tests.

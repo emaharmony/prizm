@@ -224,7 +224,16 @@ func (b *subAgentBackend) Bind(rt subagent.AgentRuntime) (subagent.LLMFunc, suba
 			execInput[key] = value
 		}
 		if toolName == "apply_patch_proposal" {
-			execInput, err = subagent.NormalizeApplyPatchInput(ctx, rt.WorkDir, execInput)
+			if _, isEdit := execInput["edits"]; isEdit {
+				// Native-edit lane (Batch 11, opt-in): structured edit intent.
+				// Outside the explicit flag the lane stays denied (default).
+				if os.Getenv("PRIZM_SUBAGENT_NATIVE_EDIT") != "1" {
+					return "", &subagent.SafeFailureError{Code: "malformed_tool_input", Tool: toolName}
+				}
+				execInput, err = subagent.NormalizeEditIntentInput(ctx, rt.WorkDir, execInput)
+			} else {
+				execInput, err = subagent.NormalizeApplyPatchInput(ctx, rt.WorkDir, execInput)
+			}
 			if err != nil {
 				return "", &subagent.CorrectableToolError{Code: "patch_validation_failed"}
 			}
