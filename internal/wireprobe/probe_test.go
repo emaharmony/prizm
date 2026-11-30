@@ -74,7 +74,9 @@ func TestWireProbeNotAdmittedWhenBudgetSpent(t *testing.T) {
 	if _, err := RunWireProbe(context.Background(), gen, gate, "m", "low", 1, time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	// Restart-safe: reopen the ledger, budget spent → second probe refused.
+	// Restart-safe: the prior owner releases the ledger (flock), then the
+	// ledger reopens with unchanged budget → second probe refused.
+	gate.Close()
 	gate2 := newProbeGate(t, path, 1)
 	calls := 0
 	counting := &probeCountingGen{inner: gen, counter: &calls}

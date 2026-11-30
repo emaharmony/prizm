@@ -82,6 +82,16 @@ func NewAgentRoleRunner(options AgentRoleRunnerOptions) (*AgentRoleRunner, error
 // RunRole resolves the configured Prism agent, executes bounded local work,
 // strictly decodes its role output, applies governance results, and returns a
 // typed supervisor result.
+// ResolveExecutionProposals exposes the adapter's durable proposal lookup so
+// the recovery boundary can reconcile an uncertain mutation against the
+// approval store without a model call (Batch 12 §1).
+func (r *AgentRoleRunner) ResolveExecutionProposals(ctx context.Context, query ProposalQuery) ([]ProposalReference, error) {
+	if r.proposals == nil {
+		return nil, nil
+	}
+	return r.proposals.ResolveProposals(ctx, query)
+}
+
 func (r *AgentRoleRunner) RunRole(
 	ctx context.Context,
 	request RoleRunRequest,

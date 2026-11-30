@@ -452,7 +452,6 @@ func openInspectionReferenceRuntime(runDir string, manifest referenceWorkflowMan
 
 func openReferenceRuntimeWithInteraction(runDir string, manifest referenceWorkflowManifest, runner multiagent.RoleRunner, interaction *multiagent.InteractionScheduler, proposals multiagent.ProposalLifecycle, turnUsage *turnUsageStoreRef) (*referenceRuntime, error) {
 	return openReferenceRuntimeWithInteractionForComposition(runDir, manifest, runner, interaction, proposals, false, turnUsage)
-	return openReferenceRuntimeWithInteractionForComposition(runDir, manifest, runner, interaction, proposals, false, turnUsage)
 }
 
 // openReferenceRuntimeWithInteractionForDelegationTest is reserved for package

@@ -138,6 +138,10 @@ func init() {
 		Required: []string{"run_id", "workflow_id", "status", "reason"},
 		Optional: []string{"terminal_condition"},
 	}
+	Schemas[EventMultiAgentMutationReconciled] = Schema{
+		Required: []string{"run_id", "execution_key", "role", "reconciliation", "proposals"},
+		Optional: []string{"role_report_missing"},
+	}
 	for _, eventType := range []string{EventValidationStarted, EventValidationCompleted, EventValidationFailed} {
 		Schemas[eventType] = Schema{
 			Required: []string{"run_id", "workflow_id", "role", "profile", "status"},

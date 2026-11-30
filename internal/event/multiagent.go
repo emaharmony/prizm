@@ -28,6 +28,7 @@ const (
 	EventMultiAgentFanoutChildCompleted  = "prism.workflow.multi_agent.fanout.child.completed"
 	EventMultiAgentFanoutJoined          = "prism.workflow.multi_agent.fanout.joined"
 	EventMultiAgentRetryScheduled        = "prism.workflow.multi_agent.role.retry.scheduled"
+	EventMultiAgentMutationReconciled    = "prism.workflow.multi_agent.mutation.reconciled"
 	EventMultiAgentRetryAttemptStarted   = "prism.workflow.multi_agent.role.retry.started"
 	EventMultiAgentRetryExhausted        = "prism.workflow.multi_agent.role.retry.exhausted"
 	EventMultiAgentToolDiagnostic        = "prism.workflow.multi_agent.tool.diagnostic"

@@ -1901,6 +1901,19 @@ func (r *DurableRuntime) pauseUncertainExecution(
 	ctx context.Context,
 	record DurableRun,
 ) (DurableRun, error) {
+	// Batch 12 §1: BEFORE pausing, attempt durable reconciliation of the
+	// uncertain mutation. A proven-applied proposal set converts the
+	// uncertain pause into the regular approved-task pipeline (approval
+	// binding + tree-basis verification still run on resume); a proven
+	// unapplied or ambiguous state keeps the fail-closed pause.
+	if refs, recovered, reason := r.recoverUncertainMutation(ctx, record); recovered {
+		return r.completeReconciledMutation(ctx, record, refs)
+	} else if reason != "" {
+		r.buffer.Emit(event.NewEvent(event.EventMultiAgentRecoveryFailed, durableEventSource, map[string]any{
+			"run_id": record.State.RunID, "workflow_id": record.State.WorkflowID,
+			"status": "unavailable", "reason": "mutation reconciliation: " + reason,
+		}).WithCorrelationID(record.State.RunID))
+	}
 	now := r.now().UTC()
 	role := record.State.CurrentRole
 	roleState := record.State.RoleStates[role]
