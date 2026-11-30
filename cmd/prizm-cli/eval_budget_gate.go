@@ -98,7 +98,17 @@ func openEvalBudgetGate() *budgetsup.Session {
 type gateAdapter struct{ s *budgetsup.Session }
 
 func (g gateAdapter) Reserve(reason string) (func(subagent.Turn), func(), error) {
-	id, err := g.s.ReserveWithID()
+	return g.ReserveForRole("", reason)
+}
+
+func (g gateAdapter) ReserveForRole(reservationRole string, reason string) (func(subagent.Turn), func(), error) {
+	var id int
+	var err error
+	if reservationRole == "" {
+		id, err = g.s.ReserveWithID()
+	} else {
+		id, err = g.s.ReserveRoleWithID(reservationRole)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

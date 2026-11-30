@@ -101,7 +101,7 @@ func openSessionFingerprint(path string, limits Limits, fingerprint *string) (*S
 	// Authorization integrity: an existing ledger carries its original
 	// ceilings. Reopening with different ones must fail closed (the state
 	// totals still restore for reporting, but admission stays stopped).
-	limitsChanged := env.Limits != (Limits{}) && env.Limits != limits
+	limitsChanged := !limitsEmpty(env.Limits) && !limitsEqual(env.Limits, limits)
 	if limitsChanged {
 		prevWhy := env.State.StopReason
 		sup.Restore(env.State)
@@ -228,7 +228,7 @@ func (s *Session) saveLocked() error {
 		if jerr := json.Unmarshal(raw, &prev); jerr == nil {
 			env.Limits = prev.Limits
 			env.LimitsFingerprint = prev.LimitsFingerprint
-			if env.Limits == (Limits{}) && s.limits != (Limits{}) {
+			if limitsEmpty(env.Limits) && !limitsEmpty(s.limits) {
 				env.Limits = s.limits
 			}
 		}
@@ -249,4 +249,82 @@ func (s *Session) saveLocked() error {
 
 func errorsIsNotExist(err error) bool {
 	return err != nil && os.IsNotExist(err)
+}
+
+// limitsEqual compares Limits including the D7 map fields, without relying
+// on struct comparability. Nil vs empty maps are considered distinct from
+// configured values but equal to each other.
+func limitsEqual(a, b Limits) bool {
+	if a.MaxAttempts != b.MaxAttempts || a.MaxInputTokens != b.MaxInputTokens ||
+		a.MaxOutputTokens != b.MaxOutputTokens || a.WallClock != b.WallClock ||
+		a.HeadroomInputPct != b.HeadroomInputPct || a.ReviewerReserve != b.ReviewerReserve {
+		return false
+	}
+	if len(a.RoleAttemptBudgets) != len(b.RoleAttemptBudgets) {
+		return false
+	}
+	for k, v := range a.RoleAttemptBudgets {
+		if b.RoleAttemptBudgets[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// limitsEmpty reports whether no limiting field is configured.
+func limitsEmpty(l Limits) bool {
+	if l.MaxAttempts != 0 || l.MaxInputTokens != 0 || l.MaxOutputTokens != 0 ||
+		l.WallClock != 0 || l.HeadroomInputPct != 0 || l.ReviewerReserve != 0 ||
+		len(l.RoleAttemptBudgets) != 0 {
+		return false
+	}
+	return true
+}
+
+// ReserveRole admits one role-attributed provider invocation and persists
+// the ledger with the same fail-closed persist semantics as Reserve.
+// Role-level refusals (ErrRoleExhausted / ErrReviewerReserveNeeded) do NOT
+// stop the ledger: other roles retain their allowance (telemetry records
+// the refusal; the calling layer decides whether to surface a terminal
+// failure for the role).
+func (s *Session) ReserveRole(role string) error {
+	err := s.sup.ReserveRole(role)
+	if cerr := s.saveLocked(); cerr != nil && err == nil {
+		s.sup.Stop("ledger_persist_failed")
+		return ErrBudgetExhausted
+	}
+	if err != nil {
+		if err == ErrRoleExhausted || err == ErrReviewerReserveNeeded {
+			s.saveLockedAsync()
+			return err
+		}
+		return err
+	}
+	if serr := s.saveLocked(); serr != nil {
+		s.sup.Stop("ledger_persist_failed")
+		return ErrBudgetExhausted
+	}
+	return nil
+}
+
+// ReserveRoleWithID admits one role-attributed invocation, returns its
+// reservation identity, and persists the ledger (fail-closed on persist
+// failure, matching ReserveWithID).
+func (s *Session) ReserveRoleWithID(role string) (int, error) {
+	id, err := s.sup.ReserveWithIDRole(role)
+	if cerr := s.saveLocked(); cerr != nil && err == nil {
+		if id != 0 {
+			s.sup.Cancel(id)
+		}
+		s.sup.Stop("ledger_persist_failed")
+		return 0, ErrBudgetExhausted
+	}
+	if err != nil {
+		if err == ErrRoleExhausted || err == ErrReviewerReserveNeeded {
+			s.saveLockedAsync()
+			return 0, err
+		}
+		return 0, err
+	}
+	return id, nil
 }

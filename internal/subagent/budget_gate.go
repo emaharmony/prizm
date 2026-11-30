@@ -17,6 +17,11 @@ type BudgetGate interface {
 	// error when any ceiling is reached. The returned release func MUST be
 	// called exactly once, with actual usage or Unknown=true.
 	Reserve(reason string) (release func(turn Turn), cancel func(), err error)
+	// ReserveForRole blocks admission of one provider invocation attributed
+	// to a role (D7 separated accounting: global invocation ceiling unchanged;
+	// independent per-role bounds + reviewer reserve checked atomically).
+	// Default semantics when unimplemented: same as Reserve.
+	ReserveForRole(role string, reason string) (release func(turn Turn), cancel func(), err error)
 	// Reason describes why admission is currently refused (for telemetry).
 	RefusalReason() string
 }
@@ -55,9 +60,19 @@ func (g GatedBackend) Bind(runtime AgentRuntime) (LLMFunc, Parser, ToolExec, err
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	role := runtime.Role
 	gated := func(ctx context.Context, msgs []v2.Message, allowance ReplyAllowance) (Turn, error) {
 		sink := &guardedTurnSink{}
-		release, cancel, rerr := g.Gate.Reserve("llm_turn")
+		var release func(turn Turn)
+		var cancel func()
+		var rerr error
+		if rg, ok := g.Gate.(interface {
+			ReserveForRole(role string, reason string) (func(turn Turn), func(), error)
+		}); ok {
+			release, cancel, rerr = rg.ReserveForRole(role, "llm_turn")
+		} else {
+			release, cancel, rerr = g.Gate.Reserve("llm_turn")
+		}
 		if rerr != nil {
 			return Turn{}, &SafeFailureError{Code: "budget_exhausted"}
 		}
