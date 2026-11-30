@@ -1,7 +1,10 @@
 package budgetsup
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -11,21 +14,58 @@ import (
 // process resumes the same tranche accounting instead of silently resetting
 // it. The file also persists the stop reason for post-run disclosure.
 type Session struct {
-	sup   *Supervisor
-	path  string
-	lockF *os.File
+	sup         *Supervisor
+	path        string
+	lockF       *os.File
+	limits      Limits // the authorization this Session was opened with
+	fingerprint string // canonical fingerprint bound into the ledger (may be "")
 }
 
-// SessionLimits is the on-disk envelope: limits plus the ledger state.
+// LimitsFingerprint is a canonical digest of the authorization ceilings plus
+// the raw limits file bytes (when opened through the eval gate). It bindings
+// a ledger to ONE specific authorization (Batch 12 §3): reopening with any
+// different ceilings or file fails closed instead of silently re-arming.
+func LimitsFingerprint(limits Limits, rawLimitsFile []byte) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "attempts=%d|in=%d|out=%d|wall=%s|headroom=%d|",
+		limits.MaxAttempts, limits.MaxInputTokens, limits.MaxOutputTokens,
+		limits.WallClock, limits.HeadroomInputPct)
+	if len(rawLimitsFile) > 0 {
+		fmt.Fprintf(h, "file=%s", rawLimitsFile)
+	}
+	return fmt.Sprintf("v1_%x", h.Sum(nil)[:16])
+}
+
+// SessionLimits is the on-disk envelope: the authorization (ceilings +
+// fingerprint), the ledger state, and the stop reason. Limits are written on
+// first creation and preserved verbatim afterwards — a ledger records the
+// authorization it was opened with (D2 fix: the previous envelope never
+// persisted limits, so every ledger recorded zero ceilings).
 type SessionLimits struct {
-	Limits Limits `json:"limits"`
-	State  State  `json:"state"`
+	Limits            Limits `json:"limits"`
+	State             State  `json:"state"`
+	LimitsFingerprint string `json:"limits_fingerprint,omitempty"`
 }
 
 // OpenSession loads (or initializes) a session ledger at path. An existing
 // file's totals are restored into the supervisor, so resume/restart cannot
 // reset the tranche ledger. The wall clock merges with the recorded start.
 func OpenSession(path string, limits Limits) (*Session, error) {
+	return openSessionFingerprint(path, limits, nil)
+}
+
+// OpenSessionWithFingerprint opens (or resumes) a ledger bound to a
+// canonical fingerprint of its authorization. A restart with DIFFERENT
+// ceilings or a different limits file is refused before any invocation.
+// Fingerprint is optional (nil = legacy callers, fingerprint not required).
+func OpenSessionWithFingerprint(path string, limits Limits, fingerprint string) (*Session, error) {
+	if fingerprint == "" {
+		return nil, errors.New("budgetsup: empty limits fingerprint")
+	}
+	return openSessionFingerprint(path, limits, &fingerprint)
+}
+
+func openSessionFingerprint(path string, limits Limits, fingerprint *string) (*Session, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
@@ -34,15 +74,19 @@ func OpenSession(path string, limits Limits) (*Session, error) {
 		return nil, err
 	}
 	sup := New(limits)
-	s := &Session{sup: sup, path: path, lockF: lockF}
+	s := &Session{sup: sup, path: path, lockF: lockF, limits: limits}
 	raw, err := os.ReadFile(path)
 	if errorsIsNotExist(err) {
+		if fingerprint != nil {
+			s.fingerprint = *fingerprint
+		}
 		if werr := s.saveLocked(); werr != nil {
 			return nil, werr
 		}
 		return s, nil
 	}
 	if err != nil {
+		releaseLedgerLock(lockF)
 		return nil, err
 	}
 	var env SessionLimits
@@ -53,6 +97,40 @@ func OpenSession(path string, limits Limits) (*Session, error) {
 			return nil, werr
 		}
 		return s, nil
+	}
+	// Authorization integrity: an existing ledger carries its original
+	// ceilings. Reopening with different ones must fail closed (the state
+	// totals still restore for reporting, but admission stays stopped).
+	limitsChanged := env.Limits != (Limits{}) && env.Limits != limits
+	if limitsChanged {
+		prevWhy := env.State.StopReason
+		sup.Restore(env.State)
+		combined := "limits_mismatch"
+		if prevWhy != "" {
+			combined = combined + "; original_stop=" + prevWhy
+		}
+		sup.Stop(combined)
+		if fingerprint != nil && (env.LimitsFingerprint != "" && env.LimitsFingerprint != *fingerprint) {
+			sup.Stop("fingerprint_mismatch")
+		}
+		if werr := s.saveLocked(); werr != nil {
+			return nil, werr
+		}
+		return s, nil
+	}
+	if fingerprint != nil && env.LimitsFingerprint != "" && env.LimitsFingerprint != *fingerprint {
+		sup.Restore(env.State)
+		sup.Stop("fingerprint_mismatch")
+		if werr := s.saveLocked(); werr != nil {
+			return nil, werr
+		}
+		return s, nil
+	}
+	if fingerprint != nil {
+		s.fingerprint = env.LimitsFingerprint
+		if s.fingerprint == "" {
+			s.fingerprint = *fingerprint
+		}
 	}
 	sup.Restore(env.State)
 	if werr := s.saveLocked(); werr != nil {
@@ -142,12 +220,21 @@ func (s *Session) saveLockedAsync() {
 
 func (s *Session) saveLocked() error {
 	env := SessionLimits{State: s.sup.SnapshotState()}
-	// Limits written only on first creation to keep the file authoritative.
+	// Authorization immutability: the FIRST save persists the opening
+	// ceilings + fingerprint; every later save preserves them verbatim
+	// (a mismatching open may never overwrite the ledger's authorization).
 	if raw, err := os.ReadFile(s.path); err == nil && len(raw) > 0 {
 		var prev SessionLimits
 		if jerr := json.Unmarshal(raw, &prev); jerr == nil {
 			env.Limits = prev.Limits
+			env.LimitsFingerprint = prev.LimitsFingerprint
+			if env.Limits == (Limits{}) && s.limits != (Limits{}) {
+				env.Limits = s.limits
+			}
 		}
+	} else {
+		env.Limits = s.limits
+		env.LimitsFingerprint = s.fingerprint
 	}
 	data, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {

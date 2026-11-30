@@ -82,6 +82,7 @@ type LoopRunner struct {
 	systemPrompt            func(packet v2.TaskPacket, runtime AgentRuntime) string
 	scope                   ToolScope // nil = no per-agent tool scoping
 	finalReplyReserveTokens int
+	finalizationCheck       func(finalInputTokens, finalOutputTokens int64) (bool, string)
 }
 
 // LoopRunnerConfig configures a LoopRunner. Only Backend is required.
@@ -122,7 +123,7 @@ func NewLoopRunner(cfg LoopRunnerConfig) *LoopRunner {
 	if sp == nil {
 		sp = defaultSystemPrompt
 	}
-	return &LoopRunner{
+	r := &LoopRunner{
 		backend:                 cfg.Backend,
 		maxIterations:           cfg.MaxIterations,
 		maxTokens:               cfg.MaxTokens,
@@ -130,6 +131,15 @@ func NewLoopRunner(cfg LoopRunnerConfig) *LoopRunner {
 		scope:                   cfg.Scope,
 		finalReplyReserveTokens: max(0, cfg.FinalReplyReserveTokens),
 	}
+	// B12 §2: when the composite backend carries a budget gate with a
+	// finalization projection, the runner stops BEFORE a mutating
+	// prerequisite tool if the required finalization would not be admitted.
+	if fc, ok := cfg.Backend.(FinalizationProjection); ok {
+		r.finalizationCheck = fc.FinalizationAdmitted
+	} else if g, ok := cfg.Backend.(*GatedBackend); ok && g != nil {
+		r.finalizationCheck = g.FinalizationCheck()
+	}
+	return r
 }
 
 // Run executes the delegated task. It returns an error (→ failed completion at
@@ -520,6 +530,28 @@ func (r *LoopRunner) Run(ctx context.Context, packet v2.TaskPacket, runtime Agen
 			started.Status = "started"
 			if err := runtime.ToolEventSink(started); err != nil {
 				return usage(RunResult{Artifacts: artifacts.result()}), &SafeFailureError{Code: "tool_diagnostic_checkpoint_failed"}
+			}
+		}
+		// B12 §2: before a mutating prerequisite tool, verify the budget
+		// admits the bounded finalization that must follow. Refusing here
+		// stops the run BEFORE the mutation (no uncertain-execution pause
+		// class can be created by an unfinalizable spend).
+		if packet.FinalizationPrerequisiteTool != "" && action.Tool == packet.FinalizationPrerequisiteTool && r.finalizationCheck != nil {
+			// Project the final call: input = observed prompt growth (last
+			// prompt + reserve headroom), output = the final reply allowance.
+			finalInput := lastPromptTokens + finalPromptGrowthTokens
+			if finalInput < 1000 {
+				finalInput = 1000
+			}
+			finalOutput := int64(finalReplyTokens)
+			if finalOutput <= 0 {
+				finalOutput = 1500 // bounded default reserve floor
+			}
+			if admitted, why := r.finalizationCheck(int64(finalInput), finalOutput); !admitted {
+				_ = why
+				return usage(RunResult{Artifacts: artifacts.result()}), &SafeFailureError{
+					Code: "budget_exhausted", Tool: action.Tool,
+				}
 			}
 		}
 		result, terr := exec(ctx, action.Tool, action.Input)

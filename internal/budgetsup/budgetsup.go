@@ -245,6 +245,46 @@ func (s *Supervisor) Snapshot() (attempts, reserved int, in, ot int64, unknown i
 	return s.attempts, s.reserved, s.in, s.ot, s.unknownN, s.stopped, s.stopWhy
 }
 
+// inFlightOutputFloorLocked: unknown-output reservations are conservatively
+// charged the 500-token floor each.
+func (s *Supervisor) inFlightOutputFloorLocked() int64 {
+	var out int64
+	for _, r := range s.res {
+		if r.done {
+			continue
+		}
+		if r.unknownOt {
+			out += 500
+		}
+	}
+	return out
+}
+
+// ProjectAdmission verifies (without holding) that one future call
+// consuming extraIn input and extraOut output would fit the ceilings given
+// observed usage and in-flight reservations. Used to stop BEFORE a mutating
+// prerequisite tool when the finalization that must follow it would not be
+// admitted (Batch 12 §2). Projections are estimates, never guarantees.
+func (s *Supervisor) ProjectAdmission(extraIn, extraOut int64) (bool, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return false, "supervisor stopped: " + s.stopWhy
+	}
+	if s.limits.MaxAttempts >= 0 && s.attempts+1 > s.limits.MaxAttempts {
+		return false, "attempt ceiling"
+	}
+	projectedOut := s.ot + s.inFlightOutputFloorLocked() + extraOut
+	if s.limits.MaxOutputTokens >= 0 && projectedOut > s.limits.MaxOutputTokens {
+		return false, "output ceiling with finalization reserve"
+	}
+	projectedIn := s.in + s.inFlightInputEstimateLocked() + s.newCallInputEstimateLocked() + extraIn
+	if s.limits.MaxInputTokens >= 0 && projectedIn > s.limits.MaxInputTokens {
+		return false, "input ceiling with finalization reserve"
+	}
+	return true, ""
+}
+
 // ReservationID is returned by Reserve on success. Reserve returning nil
 // error must be paired with exactly one Complete or Cancel.
 type ReservationID = int

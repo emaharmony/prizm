@@ -2,6 +2,7 @@ package multiagent
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -136,13 +137,16 @@ func (e SubagentExecutor) ExecuteAgent(
 			if u.RequestedEffort != "" {
 				payload["requested_effort"] = u.RequestedEffort
 			}
-			evt := event.Event{
-				Type:          event.EventMultiAgentRoleTurnUsage,
-				Source:        "multiagent",
-				Timestamp:     time.Now().UTC().Format(time.RFC3339Nano),
-				CorrelationID: request.RunID,
-				Payload:       payload,
-			}
+			// Deterministic event id: exactly-once per (run, attempt, turn,
+			// stage). A restarted/resumed role replaying the same turn collapses
+			// onto the same row instead of double-counting (D1 fix — the
+			// previous zero-value ID silently collapsed ALL turns onto one
+			// row via INSERT ... ON CONFLICT(id) DO NOTHING).
+			idDigest := sha256.Sum256([]byte(request.RunID + "\x00" + u.AttemptID + "\x00" + fmt.Sprintf("%d", u.Turn) + "\x00" + u.Stage))
+			evt := event.NewEvent(event.EventMultiAgentRoleTurnUsage, "multiagent", payload).
+				WithCorrelationID(request.RunID)
+			evt.ID = fmt.Sprintf("evt_turn_%s_%x", request.RunID, idDigest[:8])
+			evt.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
 			_ = store.Store(ctx, evt)
 		}
 	}

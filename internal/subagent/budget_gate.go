@@ -78,3 +78,27 @@ func (g GatedBackend) Bind(runtime AgentRuntime) (LLMFunc, Parser, ToolExec, err
 
 // RefusalReason exposes the gate's current stop reason for diagnostics.
 func (g GatedBackend) RefusalReason() string { return g.Gate.RefusalReason() }
+
+// FinalizationProjection lets a runner verify BEFORE a mutating prerequisite
+// tool that the authorized budget still admits the bounded finalization call
+// that follows it (Batch 12 §2). The check is advisory: it holds nothing.
+// The subsequent final attempt still passes full admission control, so
+// accounting remains exactly-once. Implementations must treat projections as
+// estimates: provider behavior is never guaranteed.
+type FinalizationProjection interface {
+	// FinalizationAdmitted reports whether a final call consuming
+	// finalInputTokens (projected prompt growth) and finalOutputTokens
+	// (reply allowance) would still fit the authorized budget, given
+	// in-flight reservations. Refusals carry an actionable reason.
+	FinalizationAdmitted(finalInputTokens, finalOutputTokens int64) (bool, string)
+}
+
+// FinalizationCheck exposes the budget projection when the composite backend
+// carries a gate. Runners use this to stop BEFORE a mutation when the
+// finalization that must follow cannot be admitted.
+func (g *GatedBackend) FinalizationCheck() func(finalInputTokens, finalOutputTokens int64) (bool, string) {
+	if p, ok := g.Gate.(FinalizationProjection); ok {
+		return p.FinalizationAdmitted
+	}
+	return nil
+}

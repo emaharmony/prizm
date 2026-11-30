@@ -120,12 +120,29 @@ func TestSessionDeadlinePersists(t *testing.T) {
 		t.Fatal("deadline must refuse")
 	}
 	s1.Close()
+	// D2/B12 §3 contract: reopening with DIFFERENT ceilings fails closed as
+	// limits_mismatch (the original deadline reason is preserved in the
+	// recorded stop reason for audit).
 	s2, _ := OpenSession(path, Limits{MaxAttempts: 10, MaxInputTokens: -1, MaxOutputTokens: -1, WallClock: time.Hour})
 	if err := s2.Reserve(); err != ErrBudgetExhausted {
-		t.Fatal("deadline stop must persist across restart")
+		t.Fatal("mismatched reopen must fail closed")
 	}
 	_, _, _, _, _, _, why := s2.Supervisor().Snapshot()
-	if why != "wall_clock_deadline" {
+	if why != "limits_mismatch; original_stop=wall_clock_deadline" {
 		t.Fatalf("why=%q", why)
 	}
+	// Once a ledger has been opened with mismatched authorization it stays
+	// poisoned: later matching opens keep the fail-closed reason (an
+	// operator must explicitly resolve a poisoned tranche; no silent
+	// re-arming).
+	s2.Close()
+	s3, _ := OpenSession(path, Limits{MaxAttempts: 10, MaxInputTokens: -1, MaxOutputTokens: -1, WallClock: time.Nanosecond})
+	if err := s3.Reserve(); err != ErrBudgetExhausted {
+		t.Fatal("poisoned ledger must stay stopped even for matching later open")
+	}
+	_, _, _, _, _, _, whySame := s3.Supervisor().Snapshot()
+	if whySame == "" || whySame[:15] != "limits_mismatch" {
+		t.Fatalf("poisoned why=%q", whySame)
+	}
+	s3.Close()
 }
