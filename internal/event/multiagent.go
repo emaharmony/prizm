@@ -28,6 +28,7 @@ const (
 	EventMultiAgentFanoutChildCompleted  = "prism.workflow.multi_agent.fanout.child.completed"
 	EventMultiAgentFanoutJoined          = "prism.workflow.multi_agent.fanout.joined"
 	EventMultiAgentRetryScheduled        = "prism.workflow.multi_agent.role.retry.scheduled"
+	EventMultiAgentMutationReconciled    = "prism.workflow.multi_agent.mutation.reconciled"
 	EventMultiAgentRetryAttemptStarted   = "prism.workflow.multi_agent.role.retry.started"
 	EventMultiAgentRetryExhausted        = "prism.workflow.multi_agent.role.retry.exhausted"
 	EventMultiAgentToolDiagnostic        = "prism.workflow.multi_agent.tool.diagnostic"
@@ -159,3 +160,7 @@ type MultiAgentBudgetEventPayload struct {
 	Role       string `json:"role,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 }
+
+// EventMultiAgentRoleTurnUsage records per-turn provider usage for a
+// delegated role: bounded, structured, no content. Batch 11 telemetry gate.
+const EventMultiAgentRoleTurnUsage = "prism.workflow.multi_agent.role.turn_usage"

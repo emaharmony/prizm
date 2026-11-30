@@ -66,7 +66,26 @@ func openEvalBudgetGate() *budgetsup.Session {
 			limits.MaxInputTokens = n
 		}
 	}
-	s, err := budgetsup.OpenSession(path, limits)
+	// Bind the ledger to the EXACT authorization: ceiling values plus the
+	// raw limits-file bytes. A restart that selects a different limits
+	// file (the B11 run-2 10K/18K mismatch class) fails closed now.
+	var rawLimits []byte
+	if raw := os.Getenv(evalBudgetEnvLimits); raw != "" {
+		if data, err := os.ReadFile(raw); err == nil {
+			rawLimits = data
+		}
+	}
+	var fingerprint string
+	if openFingerprint := os.Getenv("PRIZM_EVAL_BUDGET_FINGERPRINT"); openFingerprint != "" {
+		fingerprint = budgetsup.LimitsFingerprint(limits, rawLimits) + "_" + openFingerprint
+	}
+	var s *budgetsup.Session
+	var err error
+	if fingerprint != "" {
+		s, err = budgetsup.OpenSessionWithFingerprint(path, limits, fingerprint)
+	} else {
+		s, err = budgetsup.OpenSession(path, limits)
+	}
 	if err != nil {
 		// Failure to open the ledger must stop work, not run ungoverned.
 		panic("eval budget: open ledger failed: " + err.Error())
@@ -101,6 +120,15 @@ func (g gateAdapter) Reserve(reason string) (func(subagent.Turn), func(), error)
 		}
 	}
 	return release, cancel, nil
+}
+
+// FinalizationAdmitted projects the finalization call against the
+// supervisor WITHOUT holding capacity: observed + in-flight + the projected
+// final must fit every ceiling. Used by the loop runner to stop before a
+// mutating prerequisite tool (B12 §2). The real final call re-enters full
+// admission control, so accounting stays exactly-once.
+func (g gateAdapter) FinalizationAdmitted(finalInputTokens, finalOutputTokens int64) (bool, string) {
+	return g.s.Supervisor().ProjectAdmission(finalInputTokens, finalOutputTokens)
 }
 
 func (g gateAdapter) RefusalReason() string {

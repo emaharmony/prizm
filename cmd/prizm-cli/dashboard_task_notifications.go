@@ -275,7 +275,7 @@ func (s *dashboardTaskNotificationService) scheduleRecovery(ctx context.Context,
 			manifest, manifestErr := loadReferenceManifest(s.runDir, runID)
 			if manifestErr == nil {
 				var rt *referenceRuntime
-				rt, manifestErr = openReferenceRuntimeWithInteraction(s.runDir, manifest, unavailableRoleRunner{}, nil, nil)
+				rt, manifestErr = openReferenceRuntimeWithInteraction(s.runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 				if manifestErr == nil {
 					_, manifestErr = rt.runtime.Resume(ctx, runID)
 					_ = rt.close()

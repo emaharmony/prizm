@@ -82,6 +82,7 @@ type LoopRunner struct {
 	systemPrompt            func(packet v2.TaskPacket, runtime AgentRuntime) string
 	scope                   ToolScope // nil = no per-agent tool scoping
 	finalReplyReserveTokens int
+	finalizationCheck       func(finalInputTokens, finalOutputTokens int64) (bool, string)
 }
 
 // LoopRunnerConfig configures a LoopRunner. Only Backend is required.
@@ -122,7 +123,7 @@ func NewLoopRunner(cfg LoopRunnerConfig) *LoopRunner {
 	if sp == nil {
 		sp = defaultSystemPrompt
 	}
-	return &LoopRunner{
+	r := &LoopRunner{
 		backend:                 cfg.Backend,
 		maxIterations:           cfg.MaxIterations,
 		maxTokens:               cfg.MaxTokens,
@@ -130,12 +131,49 @@ func NewLoopRunner(cfg LoopRunnerConfig) *LoopRunner {
 		scope:                   cfg.Scope,
 		finalReplyReserveTokens: max(0, cfg.FinalReplyReserveTokens),
 	}
+	// B12 §2: when the composite backend carries a budget gate with a
+	// finalization projection, the runner stops BEFORE a mutating
+	// prerequisite tool if the required finalization would not be admitted.
+	if fc, ok := cfg.Backend.(FinalizationProjection); ok {
+		r.finalizationCheck = fc.FinalizationAdmitted
+	} else if g, ok := cfg.Backend.(*GatedBackend); ok && g != nil {
+		r.finalizationCheck = g.FinalizationCheck()
+	}
+	return r
 }
 
 // Run executes the delegated task. It returns an error (→ failed completion at
 // the Worker) when the agent cannot be bound, a tool fails hard, or the task
 // does not complete within its iteration/token budget. Context cancellation
 // (the Worker's deadline) is honored between turns.
+
+// emitTurnUsage reports one turn's bounded usage to the optional telemetry
+// sink. Failure paths pass UsageKnown=false (explicit unknown), never zero.
+func (r *LoopRunner) emitTurnUsage(runtime AgentRuntime, modelAttemptID string, turnNo int, phase TurnPhase, turn Turn, latencyMS int64, err error, turnWasToolTurn bool) {
+	if runtime.TurnUsageSink == nil {
+		return
+	}
+	u := TurnUsage{
+		Role:             runtime.Role,
+		AttemptID:        modelAttemptID,
+		Turn:             turnNo,
+		Stage:            string(phase),
+		Model:            runtime.Model,
+		RequestedEffort:  runtime.ReasoningEffort,
+		PromptTokens:     turn.PromptTokens,
+		CompletionTokens: turn.CompletionTokens,
+		UsageKnown:       err == nil && (turn.PromptTokens > 0 || turn.CompletionTokens > 0),
+		ToolTurn:         err == nil && turnWasToolTurn,
+	}
+	if err != nil {
+		var safe *SafeFailureError
+		if errors.As(err, &safe) {
+			u.RetryReason = safe.Code
+		}
+	}
+	runtime.TurnUsageSink(u)
+}
+
 func (r *LoopRunner) Run(ctx context.Context, packet v2.TaskPacket, runtime AgentRuntime) (RunResult, error) {
 	llm, parse, exec, err := r.backend.Bind(runtime)
 	if err != nil {
@@ -324,6 +362,8 @@ func (r *LoopRunner) Run(ctx context.Context, packet v2.TaskPacket, runtime Agen
 		totalCompletion += turn.CompletionTokens
 		lastPromptTokens, lastCompletionTokens = turn.PromptTokens, turn.CompletionTokens
 		if err != nil {
+			// Usage unknown at failure: report explicit unknown (never zero).
+			r.emitTurnUsage(runtime, modelAttemptID, i+1, phase, turn, 0, err, false)
 			// Budget-gate refusals must survive as terminal budget_exhausted,
 			// not be reclassified as provider failures.
 			var gateRefusal *SafeFailureError
@@ -357,6 +397,7 @@ func (r *LoopRunner) Run(ctx context.Context, packet v2.TaskPacket, runtime Agen
 		}
 
 		action := parse(turn.Text)
+		r.emitTurnUsage(runtime, modelAttemptID, i+1, phase, turn, 0, nil, !action.Final)
 		log.Printf("[SUBAGENT] task=%s turn=%d response_bytes=%d response_json_valid=%t action_content_bytes=%d prompt_tokens=%d completion_tokens=%d action=%s tool=%q",
 			packet.TaskID, i+1, len(turn.Text), json.Valid([]byte(strings.TrimSpace(turn.Text))), len(action.Content), turn.PromptTokens, turn.CompletionTokens, classifyAction(turn.Text, action), action.Tool)
 		if action.Final {
@@ -489,6 +530,28 @@ func (r *LoopRunner) Run(ctx context.Context, packet v2.TaskPacket, runtime Agen
 			started.Status = "started"
 			if err := runtime.ToolEventSink(started); err != nil {
 				return usage(RunResult{Artifacts: artifacts.result()}), &SafeFailureError{Code: "tool_diagnostic_checkpoint_failed"}
+			}
+		}
+		// B12 §2: before a mutating prerequisite tool, verify the budget
+		// admits the bounded finalization that must follow. Refusing here
+		// stops the run BEFORE the mutation (no uncertain-execution pause
+		// class can be created by an unfinalizable spend).
+		if packet.FinalizationPrerequisiteTool != "" && action.Tool == packet.FinalizationPrerequisiteTool && r.finalizationCheck != nil {
+			// Project the final call: input = observed prompt growth (last
+			// prompt + reserve headroom), output = the final reply allowance.
+			finalInput := lastPromptTokens + finalPromptGrowthTokens
+			if finalInput < 1000 {
+				finalInput = 1000
+			}
+			finalOutput := int64(finalReplyTokens)
+			if finalOutput <= 0 {
+				finalOutput = 1500 // bounded default reserve floor
+			}
+			if admitted, why := r.finalizationCheck(int64(finalInput), finalOutput); !admitted {
+				_ = why
+				return usage(RunResult{Artifacts: artifacts.result()}), &SafeFailureError{
+					Code: "budget_exhausted", Tool: action.Tool,
+				}
 			}
 		}
 		result, terr := exec(ctx, action.Tool, action.Input)
@@ -799,7 +862,9 @@ type diagnosedProposalDiff struct {
 	Detail string
 }
 
-func (e *diagnosedProposalDiff) Error() string { return "subagent: malformed proposal diff (" + e.Rule + ")" }
+func (e *diagnosedProposalDiff) Error() string {
+	return "subagent: malformed proposal diff (" + e.Rule + ")"
+}
 
 // Unwrap exposes the embedded typed category so errors.As matches both the
 // pointer form and the legacy value form at parser boundaries.

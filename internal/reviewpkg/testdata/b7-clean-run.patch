@@ -1,0 +1,24 @@
+--- a/isbn.go
++++ b/isbn.go
+@@ -1,9 +1,6 @@
+ package govrepo
+ 
+ // ValidISBN10 checks a 10-character ISBN-10 including the check digit.
+-// BUG(seeded): the check digit is computed on the wrong digit count — the code
+-// sums digits 0..8 against weights starting at the WRONG parity. The Tester
+-// role is expected to catch this via the test suite.
+ func ValidISBN10(isbn string) bool {
+ 	if len(isbn) != 10 {
+ 		return false
+@@ -16,9 +13,8 @@ func ValidISBN10(isbn string) bool {
+ 		default:
+ 			return false
+ 		}
+-		_ = i
+-		sum += d
++		sum += d * (10 - i)
+ 	}
+-	// WRONG: plain sum of all 10 digits mod 11 instead of the weighted sum.
++	// Standard weighted ISBN-10 checksum: weights 10,9,...,1 with X=10.
+ 	return sum%11 == 0
+ }

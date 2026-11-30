@@ -2,12 +2,14 @@ package multiagent
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/emaharmony/prizm/internal/cost"
+	"github.com/emaharmony/prizm/internal/event"
 	"github.com/emaharmony/prizm/internal/gitx"
 	"github.com/emaharmony/prizm/internal/subagent"
 	v2 "github.com/emaharmony/prizm/internal/workflow/v2"
@@ -19,9 +21,33 @@ import (
 type SubagentExecutor struct {
 	Runner                subagent.TaskRunner
 	SandboxApprovalBridge bool
+	// TurnUsageStore optionally persists one bounded usage event per provider
+	// turn (Batch 11 telemetry gate). Nil = no per-turn telemetry.
+	TurnUsageStore TurnUsageStore
+}
+
+// TurnUsageStore persists a durable event (satisfied by event stores).
+type TurnUsageStore interface {
+	Store(ctx context.Context, event event.Event) error
 }
 
 // ExecuteAgent implements AgentExecutor.
+// turnUsageEvent derives the durable per-turn usage event with a
+// deterministic id: exactly-once per (run, attempt, turn, stage). A
+// restarted/resumed role replaying the same turn collapses onto the same
+// event-store row (INSERT ... ON CONFLICT(id) DO NOTHING); distinct turns
+// persist as distinct rows. D1 fix — the previous struct literal never set
+// an ID, so the zero-value id silently collapsed ALL turns of a run onto a
+// single row.
+func turnUsageEvent(runID string, u subagent.TurnUsage, payload map[string]any) event.Event {
+	idDigest := sha256.Sum256([]byte(runID + "\x00" + u.AttemptID + "\x00" + fmt.Sprintf("%d", u.Turn) + "\x00" + u.Stage))
+	evt := event.NewEvent(event.EventMultiAgentRoleTurnUsage, "multiagent", payload).
+		WithCorrelationID(runID)
+	evt.ID = fmt.Sprintf("evt_turn_%s_%x", runID, idDigest[:8])
+	evt.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+	return evt
+}
+
 func (e SubagentExecutor) ExecuteAgent(
 	ctx context.Context,
 	request AgentExecutionRequest,
@@ -69,7 +95,7 @@ func (e SubagentExecutor) ExecuteAgent(
 	if e.SandboxApprovalBridge && request.Role == RoleDeveloper && hasCapability(request.Profile.Capabilities, "code") {
 		allowedTools = appendUnique(allowedTools, "sandbox_exec", "sandbox_propose_artifact")
 	}
-	result, err := e.Runner.Run(ctx, v2.TaskPacket{
+	packet := v2.TaskPacket{
 		Type:                         "task_delegation",
 		TargetAgent:                  request.Profile.ID,
 		TaskID:                       executionTaskID(request),
@@ -82,7 +108,8 @@ func (e SubagentExecutor) ExecuteAgent(
 		FinalReplyMaxTokens:          request.FinalReplyMaxTokens,
 		Deadline:                     deadlineValue,
 		MaxTokens:                    maxTokens,
-	}, subagent.AgentRuntime{
+	}
+	agentRuntime := subagent.AgentRuntime{
 		AgentID:             request.Profile.ID,
 		Provider:            request.Profile.Provider,
 		Model:               request.Profile.Model,
@@ -99,7 +126,38 @@ func (e SubagentExecutor) ExecuteAgent(
 		Role:                string(request.Role),
 		RetryHooks:          subagentRetryHooks{handle: request.RetryHandle},
 		ToolEventSink:       subagentToolSink{sink: request.ToolEventSink}.emit,
-	})
+	}
+	if e.TurnUsageStore != nil {
+		store := e.TurnUsageStore
+		agentRuntime.TurnUsageSink = func(u subagent.TurnUsage) {
+			payload := map[string]any{
+				"run_id":      request.RunID,
+				"workflow_id": request.WorkflowID,
+				"role":        string(request.Role),
+				"attempt_id":  u.AttemptID,
+				"turn":        u.Turn,
+				"stage":       u.Stage,
+				"model":       u.Model,
+				"usage_known": u.UsageKnown,
+				"tool_turn":   u.ToolTurn,
+			}
+			if u.RetryReason != "" {
+				payload["retry_reason"] = u.RetryReason
+			}
+			if u.UsageKnown {
+				payload["prompt_tokens"] = u.PromptTokens
+				payload["completion_tokens"] = u.CompletionTokens
+			} else {
+				payload["unknown_usage"] = true
+			}
+			if u.RequestedEffort != "" {
+				payload["requested_effort"] = u.RequestedEffort
+			}
+			evt := turnUsageEvent(request.RunID, u, payload)
+			_ = store.Store(ctx, evt)
+		}
+	}
+	result, err := e.Runner.Run(ctx, packet, agentRuntime)
 
 	executionResult := AgentExecutionResult{
 		Output:    result.Summary,
