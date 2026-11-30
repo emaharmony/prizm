@@ -32,6 +32,22 @@ type TurnUsageStore interface {
 }
 
 // ExecuteAgent implements AgentExecutor.
+// turnUsageEvent derives the durable per-turn usage event with a
+// deterministic id: exactly-once per (run, attempt, turn, stage). A
+// restarted/resumed role replaying the same turn collapses onto the same
+// event-store row (INSERT ... ON CONFLICT(id) DO NOTHING); distinct turns
+// persist as distinct rows. D1 fix — the previous struct literal never set
+// an ID, so the zero-value id silently collapsed ALL turns of a run onto a
+// single row.
+func turnUsageEvent(runID string, u subagent.TurnUsage, payload map[string]any) event.Event {
+	idDigest := sha256.Sum256([]byte(runID + "\x00" + u.AttemptID + "\x00" + fmt.Sprintf("%d", u.Turn) + "\x00" + u.Stage))
+	evt := event.NewEvent(event.EventMultiAgentRoleTurnUsage, "multiagent", payload).
+		WithCorrelationID(runID)
+	evt.ID = fmt.Sprintf("evt_turn_%s_%x", runID, idDigest[:8])
+	evt.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+	return evt
+}
+
 func (e SubagentExecutor) ExecuteAgent(
 	ctx context.Context,
 	request AgentExecutionRequest,
@@ -137,16 +153,7 @@ func (e SubagentExecutor) ExecuteAgent(
 			if u.RequestedEffort != "" {
 				payload["requested_effort"] = u.RequestedEffort
 			}
-			// Deterministic event id: exactly-once per (run, attempt, turn,
-			// stage). A restarted/resumed role replaying the same turn collapses
-			// onto the same row instead of double-counting (D1 fix — the
-			// previous zero-value ID silently collapsed ALL turns onto one
-			// row via INSERT ... ON CONFLICT(id) DO NOTHING).
-			idDigest := sha256.Sum256([]byte(request.RunID + "\x00" + u.AttemptID + "\x00" + fmt.Sprintf("%d", u.Turn) + "\x00" + u.Stage))
-			evt := event.NewEvent(event.EventMultiAgentRoleTurnUsage, "multiagent", payload).
-				WithCorrelationID(request.RunID)
-			evt.ID = fmt.Sprintf("evt_turn_%s_%x", request.RunID, idDigest[:8])
-			evt.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+			evt := turnUsageEvent(request.RunID, u, payload)
 			_ = store.Store(ctx, evt)
 		}
 	}
