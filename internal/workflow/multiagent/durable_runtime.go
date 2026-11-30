@@ -802,9 +802,9 @@ func (r *DurableRuntime) drive(
 				// against durable + workspace evidence on every resume. A
 				// proven-applied mutation converts to the approved-task
 				// pipeline; anything else stays fail-closed.
-				if refs, recovered, reason := r.recoverUncertainMutation(ctx, record); recovered {
+				if refs, applies, recovered, reason := r.recoverUncertainMutation(ctx, record); recovered {
 					var reconcileErr error
-					record, reconcileErr = r.completeReconciledMutation(ctx, record, refs)
+					record, reconcileErr = r.completeReconciledMutation(ctx, record, refs, applies)
 					if reconcileErr != nil {
 						return record.State, reconcileErr
 					}
@@ -1925,8 +1925,8 @@ func (r *DurableRuntime) pauseUncertainExecution(
 	// uncertain pause into the regular approved-task pipeline (approval
 	// binding + tree-basis verification still run on resume); a proven
 	// unapplied or ambiguous state keeps the fail-closed pause.
-	if refs, recovered, reason := r.recoverUncertainMutation(ctx, record); recovered {
-		return r.completeReconciledMutation(ctx, record, refs)
+	if refs, applies, recovered, reason := r.recoverUncertainMutation(ctx, record); recovered {
+		return r.completeReconciledMutation(ctx, record, refs, applies)
 	} else if reason != "" {
 		r.buffer.Emit(event.NewEvent(event.EventMultiAgentRecoveryFailed, durableEventSource, map[string]any{
 			"run_id": record.State.RunID, "workflow_id": record.State.WorkflowID,

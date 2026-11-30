@@ -29,13 +29,13 @@ type mutationExecutionProposalResolver interface {
 // The recovery never fabricates a role response: a proven-applied outcome is
 // marked RoleReportMissing so telemetry and handoffs record that the host,
 // not the model, derived it.
-func (r *DurableRuntime) recoverUncertainMutation(ctx context.Context, record DurableRun) ([]ProposalReference, bool, string) {
+func (r *DurableRuntime) recoverUncertainMutation(ctx context.Context, record DurableRun) ([]ProposalReference, []ProposalApplyResult, bool, string) {
 	if r.proposals == nil {
-		return nil, false, "proposal lifecycle unavailable"
+		return nil, nil, false, "proposal lifecycle unavailable"
 	}
 	resolver, ok := r.supervisor.runner.(mutationExecutionProposalResolver)
 	if !ok {
-		return nil, false, "runner does not expose proposal reconciliation"
+		return nil, nil, false, "runner does not expose proposal reconciliation"
 	}
 	role := record.State.CurrentRole
 	roleState := record.State.RoleStates[role]
@@ -44,20 +44,21 @@ func (r *DurableRuntime) recoverUncertainMutation(ctx context.Context, record Du
 		executionKey = roleState.LastExecutionKey
 	}
 	if executionKey == "" {
-		return nil, false, "no execution key recorded for the uncertain visit"
+		return nil, nil, false, "no execution key recorded for the uncertain visit"
 	}
 	refs, err := resolver.ResolveExecutionProposals(ctx, ProposalQuery{
 		RunID: record.State.RunID, ExecutionKey: executionKey, Role: role,
 	})
 	if err != nil {
-		return nil, false, "proposal resolution failed: " + err.Error()
+		return nil, nil, false, "proposal resolution failed: " + err.Error()
 	}
 	if len(refs) == 0 {
-		return nil, false, "no durable proposals recorded for the uncertain visit"
+		return nil, nil, false, "no durable proposals recorded for the uncertain visit"
 	}
+	var applies []ProposalApplyResult
 	for _, ref := range refs {
 		if ref.ProposalID == "" || ref.ApprovalID == "" {
-			return nil, false, "durable proposal reference lacks proposal/approval identity"
+			return nil, nil, false, "durable proposal reference lacks proposal/approval identity"
 		}
 		operation := ProposalOperation{
 			RunID: record.State.RunID, ProposalID: ref.ProposalID, ApprovalID: ref.ApprovalID,
@@ -65,21 +66,22 @@ func (r *DurableRuntime) recoverUncertainMutation(ctx context.Context, record Du
 			WorkspaceID: record.State.WorkspaceID, ExecutionKey: executionKey, Role: role,
 			PatchPlan: cloneGitPatchPlan(ref.PatchPlan),
 		}
-		reconciliation, _, err := r.proposals.Reconcile(ctx, operation)
+		reconciliation, applyResult, err := r.proposals.Reconcile(ctx, operation)
 		if err != nil {
-			return nil, false, "reconciliation failed for " + ref.ProposalID + ": " + err.Error()
+			return nil, nil, false, "reconciliation failed for " + ref.ProposalID + ": " + err.Error()
 		}
 		switch reconciliation {
 		case ProposalApplied:
 			// proven applied: keep verifying the remaining refs
+			applies = append(applies, applyResult)
 		case ProposalNotApplied:
-			return nil, false, "proposal " + ref.ProposalID + " verified not applied"
+			return nil, nil, false, "proposal " + ref.ProposalID + " verified not applied"
 		default:
-			return nil, false, "proposal " + ref.ProposalID + " state ambiguous: " + string(reconciliation)
+			return nil, nil, false, "proposal " + ref.ProposalID + " state ambiguous: " + string(reconciliation)
 		}
 	}
 	r.emitMutationReconciliation(record, refs, executionKey, "applied")
-	return refs, true, ""
+	return refs, applies, true, ""
 }
 
 // emitMutationReconciliation records the host-derived reconciliation in the
@@ -103,7 +105,7 @@ func (r *DurableRuntime) emitMutationReconciliation(record DurableRun, refs []Pr
 // already emitted. Role iterations/usage come from the durable retry
 // accumulator (exactly-once: the accumulator is archived into history and
 // cleared, so the normal finalize path cannot fold it a second time).
-func (r *DurableRuntime) completeReconciledMutation(ctx context.Context, record DurableRun, refs []ProposalReference) (DurableRun, error) {
+func (r *DurableRuntime) completeReconciledMutation(ctx context.Context, record DurableRun, refs []ProposalReference, applies []ProposalApplyResult) (DurableRun, error) {
 	now := r.now().UTC()
 	role := record.State.CurrentRole
 	retryState := record.Retry
@@ -133,6 +135,26 @@ func (r *DurableRuntime) completeReconciledMutation(ctx context.Context, record 
 	roleState.LastError = "role report missing: host-derived reconciliation (final model response not produced)"
 	roleState.UpdatedAt = now
 	record.State.RoleStates[role] = roleState
+	// The developer→tester transition requires an outgoing handoff draft.
+	// The host derives it from DURABLE data only (never from a fabricated
+	// model report): objective = the run task, evidence = the reconciled
+	// apply records (canonical diff paths on disk), reason = honest note.
+	draft := HandoffDraft{
+		Objective: record.State.CurrentTask.Description,
+		Reason:    "host-derived reconciliation: mutation verified applied in the workspace; the developer's final model report is missing (interruption at the tool→final boundary)",
+	}
+	for _, apply := range applies {
+		if apply.DiffPath != "" {
+			draft.Evidence = append(draft.Evidence, ArtifactRef{Kind: ArtifactReport, URI: apply.DiffPath})
+		}
+	}
+	for _, ref := range refs {
+		draft.Evidence = append(draft.Evidence, ArtifactRef{Kind: ArtifactValidation, URI: "proposal:" + ref.ProposalID + "/approval:" + ref.ApprovalID})
+	}
+	if draft.Evidence == nil {
+		draft.Evidence = []ArtifactRef{}
+	}
+	result.OutgoingHandoff = &draft
 	return r.pauseForProposals(ctx, record, role, result, now, now, nil)
 }
 

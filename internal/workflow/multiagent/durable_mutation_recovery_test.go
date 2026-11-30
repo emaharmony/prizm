@@ -3,6 +3,7 @@ package multiagent
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -132,6 +133,14 @@ func TestRecoveryConvertsProvenAppliedMutationToApprovedTask(t *testing.T) {
 	res := stored.ApprovedTask.Result
 	if res.Outcome != OutcomeImplementationReady || !res.Metadata.RoleReportMissing || res.LocalIterations <= 0 {
 		t.Fatalf("host-derived result wrong: %#v", res)
+	}
+	// The transition contract requires an outgoing handoff; the host
+	// derives it from durable reconciliation evidence, never a model reply.
+	if res.OutgoingHandoff == nil || res.OutgoingHandoff.Reason == "" || len(res.OutgoingHandoff.Evidence) == 0 {
+		t.Fatalf("host-derived handoff missing: %#v", res.OutgoingHandoff)
+	}
+	if res.OutgoingHandoff.Objective == "" || !strings.Contains(res.OutgoingHandoff.Reason, "host-derived reconciliation") {
+		t.Fatalf("host-derived handoff content wrong: %+v", res.OutgoingHandoff)
 	}
 	if lifecycle.calls != 1 {
 		t.Fatalf("reconcile called %d times, want exactly 1", lifecycle.calls)
