@@ -42,13 +42,13 @@ func TestFormatFreshPRComments(t *testing.T) {
 			{Kind: "issues", ID: 9999, Author: "rhem", Excerpt: "Please fix the quota model"},
 		},
 	}}
-	got := formatFreshPRComments("emaharmony/prism", fresh)
+	got := formatFreshPRComments("emaharmony/prizm", fresh)
 
 	for _, want := range []string{
 		"PR #171 — Add reviewer reserve",
 		"[issues] rhem",
 		"Please fix the quota model",
-		"https://github.com/emaharmony/prism/pull/171#issuecomment-9999",
+		"https://github.com/emaharmony/prizm/pull/171#issuecomment-9999",
 	} {
 		if !contains(got, want) {
 			t.Fatalf("formatted ping missing %q;n---got:\n%s", want, got)
@@ -61,15 +61,15 @@ func TestPRWatchStateRoundTrip(t *testing.T) {
 	path := t.TempDir() + "/watch-state.json"
 
 	st := &prWatchState{Repos: map[string]map[int]prWatchMax{
-		"emaharmony/prism": {1: {IssueCommentMax: 111, ReviewCommentMax: 222}},
+		"emaharmony/prizm": {1: {IssueCommentMax: 111, ReviewCommentMax: 222}},
 	}}
 	wh.savePRWatchState(path, st)
 
 	loaded := wh.loadPRWatchState(path)
-	if got := loaded.Repos["emaharmony/prism"][1].IssueCommentMax; got != 111 {
+	if got := loaded.Repos["emaharmony/prizm"][1].IssueCommentMax; got != 111 {
 		t.Fatalf("expected issue max 111 after round trip, got %d", got)
 	}
-	if got := loaded.Repos["emaharmony/prism"][1].ReviewCommentMax; got != 222 {
+	if got := loaded.Repos["emaharmony/prizm"][1].ReviewCommentMax; got != 222 {
 		t.Fatalf("expected review max 222 after round trip, got %d", got)
 	}
 

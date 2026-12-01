@@ -69,7 +69,7 @@ prizm:
       # compare, zero tokens. First sighting of a PR baselines silently.
       - name: "pr-comment-watch"
         schedule: "*/15 * * * *"
-        event: "prism.task.scheduled"
+        event: "prizm.task.scheduled"
         payload:
           action: "pr_comment_watch"
         enabled: true

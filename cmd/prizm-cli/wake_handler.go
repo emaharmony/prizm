@@ -1167,10 +1167,10 @@ type prWatchMax struct {
 // The config file (pr-comment-watch.json next to the state file) may override
 // the repo list without a code change:
 //
-//	{ "repos": [ {"owner": "emaharmony", "name": "prism"} ] }
+//	{ "repos": [ {"owner": "emaharmony", "name": "prizm"} ] }
 func defaultPRWatchRepos() []prWatchRepo {
 	return []prWatchRepo{
-		{Owner: "emaharmony", Name: "prism"},
+		{Owner: "emaharmony", Name: "prizm"},
 		{Owner: "emaharmony", Name: "blipbop"},
 	}
 }
@@ -1200,11 +1200,11 @@ func (wh *WakeHandler) watchPRComments() string {
 // prWatchConfig resolves the repo list and the state/config file paths.
 func (wh *WakeHandler) prWatchConfig() ([]prWatchRepo, string) {
 	dataDir := ""
-	if wh.cfg != nil && wh.cfg.Prism.DataDir != "" {
-		dataDir = wh.cfg.Prism.DataDir
+	if wh.cfg != nil && wh.cfg.Prizm.DataDir != "" {
+		dataDir = wh.cfg.Prizm.DataDir
 	}
 	if dataDir == "" {
-		dataDir = filepath.Join(os.Getenv("HOME"), ".prism", "data")
+		dataDir = filepath.Join(os.Getenv("HOME"), ".prizm", "data")
 	}
 	if !filepath.IsAbs(dataDir) {
 		dataDir = filepath.Join(".", dataDir)
