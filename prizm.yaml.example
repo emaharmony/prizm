@@ -64,6 +64,15 @@ prizm:
         payload:
           action: "status_report"
         enabled: true
+      # PR review comment watcher: pings Lumi (#sys-manager) when open PRs get
+      # NEW comments since the last scan. Direct action: gh API reads + state
+      # compare, zero tokens. First sighting of a PR baselines silently.
+      - name: "pr-comment-watch"
+        schedule: "*/15 * * * *"
+        event: "prism.task.scheduled"
+        payload:
+          action: "pr_comment_watch"
+        enabled: true
       # Roblox Factory queue digest (needs factory_monitor.enabled).
       - name: "factory-status-digest"
         schedule: "*/15 * * * *"
