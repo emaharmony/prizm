@@ -721,13 +721,6 @@ func prerequisiteInstruction(tool string) string {
 	return fmt.Sprintf("The remaining task budget is reserved for the required governance action and final response. Request exactly the %q tool now. Do not request another tool or return the final answer yet.", tool)
 }
 
-func prerequisiteAndFinalEstimate(lastPromptTokens, lastCompletionTokens, replyReserveTokens, promptGrowthTokens, futureGrowthReserve int) int {
-	nextPrompt := lastPromptTokens + lastCompletionTokens + promptGrowthTokens
-	// The prerequisite reply is billed once as completion and then appears in
-	// the final call's growing prompt. The final reply consumes the third reserve.
-	return 2*nextPrompt + 3*replyReserveTokens + futureGrowthReserve
-}
-
 func prerequisiteAndFinalEstimatePhased(lastPromptTokens, lastCompletionTokens, prerequisiteReplyTokens, finalReplyTokens, promptGrowthTokens, futureGrowthReserve int) int {
 	nextPrompt := lastPromptTokens + lastCompletionTokens + promptGrowthTokens
 	return 2*nextPrompt + 2*prerequisiteReplyTokens + futureGrowthReserve + finalReplyTokens
@@ -758,26 +751,6 @@ func phaseReplyTokens(configured, fallback int) int {
 		return configured
 	}
 	return fallback
-}
-
-func shouldEnterPrerequisite(maxTokens, usedTokens, lastPromptTokens, lastCompletionTokens, replyReserveTokens, promptGrowthTokens, futureGrowthReserve int) bool {
-	if maxTokens <= 0 || replyReserveTokens <= 0 {
-		return false
-	}
-	remaining := maxTokens - usedTokens
-	return remaining <= ordinaryPrerequisiteAndFinalEstimate(lastPromptTokens, lastCompletionTokens, replyReserveTokens, promptGrowthTokens, futureGrowthReserve)
-}
-
-func ordinaryPrerequisiteAndFinalEstimate(lastPromptTokens, lastCompletionTokens, replyReserveTokens, promptGrowthTokens, futureGrowthReserve int) int {
-	nextPrompt := lastPromptTokens + lastCompletionTokens + promptGrowthTokens
-	nextCompletion := max(lastCompletionTokens, replyReserveTokens)
-	return nextPrompt + nextCompletion + prerequisiteAndFinalEstimate(
-		nextPrompt,
-		nextCompletion,
-		replyReserveTokens,
-		futureGrowthReserve,
-		futureGrowthReserve,
-	)
 }
 
 func finalReplyEstimate(lastPromptTokens, lastCompletionTokens, replyReserveTokens, promptGrowthTokens int) int {

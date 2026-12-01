@@ -1,7 +1,6 @@
 package gitx
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -48,7 +47,6 @@ const (
 )
 
 // maxPatchDiagBytes bounds the non-marker detail text.
-const maxPatchDiagBytes = 220
 
 // DiagnosePatch returns a bounded deterministic diagnostic for a patch that
 // PatchSourceRanges rejects, or nil when the patch parses cleanly. It re-runs
@@ -68,7 +66,6 @@ func DiagnosePatch(patch string) *PatchDiagnostic {
 	inHunk := false
 	afterHunk := false
 	var hunks []hunkState
-	var malformedHeaders []string
 	for _, raw := range lines {
 		line := strings.TrimSuffix(raw, "\r")
 		if inHunk {
@@ -87,8 +84,6 @@ func DiagnosePatch(patch string) *PatchDiagnostic {
 				if inHunk {
 					if st, ok := parseDiagHunkHeader(line); ok {
 						hunks = append(hunks, st)
-					} else {
-						malformedHeaders = append(malformedHeaders, truncForDiag(line))
 					}
 				}
 				continue
@@ -144,9 +139,6 @@ func DiagnosePatch(patch string) *PatchDiagnostic {
 					HasDiffHeader: hasMarker(lines, "diff --git "), HasOldHeader: hasMarker(lines, "--- "), HasNewHeader: hasMarker(lines, "+++ "), HasHunkHeader: true,
 				}
 			}
-		}
-		if strings.HasPrefix(line, "diff --git ") {
-			// file header marker; no state
 		}
 	}
 	// finalize: check trailing hunk counts
@@ -277,5 +269,3 @@ func PatchSourceRangesMust(patch string) string {
 	}
 	return err.Error()
 }
-
-var errDiagUnused = errors.New("diag: unused sentinel")

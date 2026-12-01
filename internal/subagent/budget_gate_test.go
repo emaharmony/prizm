@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	v2 "github.com/emaharmony/prizm/internal/workflow/v2"
@@ -16,7 +15,6 @@ type fakeGate struct {
 	mu          sync.Mutex
 	admitted    int
 	refused     bool
-	calls       atomic.Int64 // provider invocations observed
 	reconciled  int
 	cancelled   int
 	maxAttempts int
@@ -76,9 +74,7 @@ func gateRunner(g BudgetGate, inner LLMFunc) *LoopRunner {
 
 func TestNoInvocationAfterRefusal(t *testing.T) {
 	g := &fakeGate{maxAttempts: 1}
-	var calls atomic.Int64
 	runner := gateRunner(g, func(ctx context.Context, msgs []v2.Message, a ReplyAllowance) (Turn, error) {
-		calls.Add(1)
 		return Turn{Text: "final"}, nil
 	})
 	rt := AgentRuntime{AgentID: "A1", Model: "m"}
@@ -91,8 +87,8 @@ func TestNoInvocationAfterRefusal(t *testing.T) {
 	if err2 == nil {
 		t.Fatal("second task should fail closed")
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("provider invoked %d times after refusal", calls.Load())
+	if g.reconciled != 1 {
+		t.Fatalf("provider admissions after refusal: reconciled=%d (want 1)", g.reconciled)
 	}
 	var safe *SafeFailureError
 	if !errors.As(err2, &safe) || safe.Code != "budget_exhausted" {

@@ -2,7 +2,6 @@ package multiagent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/emaharmony/prizm/internal/event"
@@ -158,5 +157,4 @@ func (r *DurableRuntime) completeReconciledMutation(ctx context.Context, record 
 	return r.pauseForProposals(ctx, record, role, result, now, now, nil)
 }
 
-var errMutationRecoveryUnavailable = errors.New("mutation reconciliation unavailable")
 var _ = fmt.Sprintf

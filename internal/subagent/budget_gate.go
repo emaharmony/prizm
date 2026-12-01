@@ -37,11 +37,10 @@ type GatedBackend struct {
 
 // guardedTurnSink reconciles exactly once per admitted attempt.
 type guardedTurnSink struct {
-	mu        sync.Mutex
-	released  bool
-	release   func(turn Turn)
-	cancel    func()
-	wallClock bool
+	mu       sync.Mutex
+	released bool
+	release  func(turn Turn)
+	cancel   func()
 }
 
 func (g *guardedTurnSink) done(turn Turn) {

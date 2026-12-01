@@ -70,7 +70,6 @@ type reservation struct {
 	in        int64
 	ot        int64
 	done      bool
-	usedAt    time.Time
 	role      string
 }
 

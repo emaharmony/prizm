@@ -680,23 +680,6 @@ func TestLoopRunnerArmsPrerequisiteBeforeUnaffordableOrdinaryTurn(t *testing.T) 
 	}
 }
 
-func TestShouldEnterPrerequisiteFullBranchBoundary(t *testing.T) {
-	const (
-		prompt     = 2313
-		completion = 69
-		reserve    = 8192
-		growth     = 3274
-	)
-	futureGrowth := futureToolTurnGrowthReserve(finalizationInstruction(""), prerequisiteInstruction("write_file_proposal"))
-	threeCall := ordinaryPrerequisiteAndFinalEstimate(prompt, completion, reserve, growth, futureGrowth)
-	if !shouldEnterPrerequisite(threeCall, 0, prompt, completion, reserve, growth, futureGrowth) {
-		t.Fatal("exact full-branch boundary did not arm prerequisite")
-	}
-	if shouldEnterPrerequisite(threeCall+1, 0, prompt, completion, reserve, growth, futureGrowth) {
-		t.Fatal("one token above full-branch boundary armed prerequisite")
-	}
-}
-
 func TestPrerequisiteInstructionDefinesAtomicPatchEnvelope(t *testing.T) {
 	instruction := prerequisiteInstruction("apply_patch_proposal")
 	for _, required := range []string{`"type":"tool_request"`, `"tool":"apply_patch_proposal"`, `"patch":"<complete unified diff>"`, `"base_sha":"<exact current git HEAD SHA>"`, "exactly one JSON object"} {

@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	ErrFreewillWakeLeaseHeld = errors.New("multiagent: Freewill wake lease is held")
+	ErrFreewillWakeLeaseHeld  = errors.New("multiagent: Freewill wake lease is held")
 	ErrStaleFreewillWakeLease = errors.New("multiagent: stale Freewill wake lease")
 )
 
