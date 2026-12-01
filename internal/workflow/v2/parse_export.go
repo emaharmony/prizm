@@ -53,9 +53,38 @@ func validApplyPatchProposalInput(input map[string]any) bool {
 	if len(input) != 2 {
 		return false
 	}
+	// Canonical complete-diff envelope.
 	patch, patchOK := input["patch"].(string)
 	baseSHA, baseOK := input["base_sha"].(string)
-	return patchOK && strings.TrimSpace(patch) != "" && baseOK && strings.TrimSpace(baseSHA) != ""
+	if patchOK && strings.TrimSpace(patch) != "" && baseOK && strings.TrimSpace(baseSHA) != "" {
+		return true
+	}
+	// Structured native-edit intent (Batch 11): {path, edits}. Schema-only
+	// acceptance here; execution authorization is enforced downstream
+	// (executor flag gate + R1 approval lifecycle).
+	path, pathOK := input["path"].(string)
+	if pathOK && strings.TrimSpace(path) != "" {
+		if edits, ok := input["edits"].([]any); ok && len(edits) > 0 {
+			valid := true
+			for _, e := range edits {
+				em, isMap := e.(map[string]any)
+				if !isMap || len(em) != 2 {
+					valid = false
+					break
+				}
+				find, findOK := em["find"].(string)
+				_, replaceOK := em["replace"]
+				if !findOK || find == "" || !replaceOK {
+					valid = false
+					break
+				}
+			}
+			if valid {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ParseCanonicalFinalText decodes exactly one final JSON object.

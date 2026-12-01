@@ -1,0 +1,230 @@
+{
+  "schema_version": 2,
+  "run_id": "run-fixture-b7-clean",
+  "workflow_id": "multi-agent-software-task",
+  "input": {
+    "objective": "Fix ValidISBN10 in isbn.go: the check digit validation must use the standard weighted ISBN-10 checksum (weights 10,9,...,1 with X=10) so all cases in isbn_test.go pass. Keep the existing public API. Do not modify isbn_test.go.",
+    "workspace": "/tmp/eval-fixtures/govrepo",
+    "constraints": [
+      "When proposing changes, emit apply_patch_proposal with EXACTLY two input fields: patch (one complete unified diff) and base_sha (the exact HEAD SHA given in the task). Hunk headers must quote correct @@ -start,count +start,count @@ values.",
+      "Do not modify isbn_test.go",
+      "Keep function signature ValidISBN10(isbn string) bool",
+      "Work only inside the isolated workspace provided"
+    ],
+    "acceptance_criteria": [
+      "go test ./... passes in the workspace",
+      "ValidISBN10(\"0306406152\") == true",
+      "ValidISBN10(\"0306406151\") == false"
+    ],
+    "role_profiles": {
+      "developer": "ma-developer",
+      "planner": "ma-planner",
+      "reviewer": "ma-reviewer",
+      "tester": "ma-tester"
+    },
+    "budgets": {
+      "max_transitions": 14,
+      "max_retries": 3,
+      "max_tester_to_developer_loops": 2,
+      "max_reviewer_to_developer_loops": 2,
+      "max_duration": "30m"
+    }
+  },
+  "definition": {
+    "id": "multi-agent-software-task",
+    "version": 1,
+    "roles": [
+      {
+        "role": "planner",
+        "agent_ref": "ma-planner",
+        "allowed_tools": [
+          "list_dir",
+          "read_file",
+          "read_project",
+          "search_files",
+          "project_overview",
+          "git_status",
+          "git_log",
+          "git_diff"
+        ],
+        "capabilities": [
+          "plan"
+        ],
+        "max_local_iterations": -1,
+        "token_budget": -1,
+        "time_budget": -1,
+        "retry": {
+          "MaxRetries": 10,
+          "BaseDelay": 1000000000,
+          "MaxDelay": 30000000000,
+          "Jitter": 500000000
+        },
+        "approval": {
+          "required": false
+        }
+      },
+      {
+        "role": "developer",
+        "agent_ref": "ma-developer",
+        "allowed_tools": [
+          "list_dir",
+          "read_file",
+          "read_project",
+          "search_files",
+          "project_overview",
+          "git_status",
+          "git_log",
+          "git_diff",
+          "write_file_dry_run",
+          "apply_patch_proposal"
+        ],
+        "capabilities": [
+          "code"
+        ],
+        "max_local_iterations": -1,
+        "token_budget": -1,
+        "time_budget": -1,
+        "retry": {
+          "MaxRetries": 10,
+          "BaseDelay": 1000000000,
+          "MaxDelay": 30000000000,
+          "Jitter": 500000000
+        },
+        "approval": {
+          "required": false
+        }
+      },
+      {
+        "role": "tester",
+        "agent_ref": "ma-tester",
+        "allowed_tools": [
+          "list_dir",
+          "read_file",
+          "read_project",
+          "search_files",
+          "project_overview",
+          "git_status",
+          "git_log",
+          "git_diff"
+        ],
+        "capabilities": [
+          "test"
+        ],
+        "max_local_iterations": -1,
+        "token_budget": -1,
+        "time_budget": -1,
+        "retry": {
+          "MaxRetries": 10,
+          "BaseDelay": 1000000000,
+          "MaxDelay": 30000000000,
+          "Jitter": 500000000
+        },
+        "approval": {
+          "required": false
+        },
+        "validation_profiles": [
+          "go_test_all"
+        ]
+      },
+      {
+        "role": "reviewer",
+        "agent_ref": "ma-reviewer",
+        "allowed_tools": [
+          "list_dir",
+          "read_file",
+          "read_project",
+          "search_files",
+          "project_overview",
+          "git_status",
+          "git_log",
+          "git_diff"
+        ],
+        "capabilities": [
+          "review"
+        ],
+        "max_local_iterations": -1,
+        "token_budget": -1,
+        "time_budget": -1,
+        "retry": {
+          "MaxRetries": 10,
+          "BaseDelay": 1000000000,
+          "MaxDelay": 30000000000,
+          "Jitter": 500000000
+        },
+        "approval": {
+          "required": false
+        }
+      }
+    ],
+    "transitions": [
+      {
+        "from": "planner",
+        "outcome": "plan_ready",
+        "to": "developer"
+      },
+      {
+        "from": "developer",
+        "outcome": "implementation_ready",
+        "to": "tester"
+      },
+      {
+        "from": "tester",
+        "outcome": "tests_passed",
+        "to": "reviewer"
+      },
+      {
+        "from": "tester",
+        "outcome": "tests_failed",
+        "to": "developer"
+      },
+      {
+        "from": "tester",
+        "outcome": "tests_skipped",
+        "to": "reviewer"
+      },
+      {
+        "from": "reviewer",
+        "outcome": "changes_requested",
+        "to": "developer"
+      },
+      {
+        "from": "reviewer",
+        "outcome": "review_approved",
+        "terminal": "completed"
+      },
+      {
+        "from": "developer",
+        "outcome": "terminal_failure",
+        "terminal": "failed"
+      },
+      {
+        "from": "planner",
+        "outcome": "cancelled",
+        "terminal": "cancelled"
+      }
+    ],
+    "budgets": {
+      "max_transitions": 14,
+      "max_visits_per_role": {
+        "developer": -1,
+        "planner": -1,
+        "reviewer": -1,
+        "tester": -1
+      },
+      "max_local_iterations": -1,
+      "max_retries": 3,
+      "max_tokens": -1,
+      "max_repeated_failures": -1,
+      "max_tester_to_developer_loops": 2,
+      "max_reviewer_to_developer_loops": 2,
+      "max_duration": 1800000000000
+    }
+  },
+  "workspace_id": "workspace_b4d91f944a555a1caba4d03a",
+  "workspace_path": "/tmp/eval-fixtures/govrepo/.prizm/worktrees/run-fixture-b7-clean",
+  "source_workspace_path": "/tmp/eval-fixtures/govrepo",
+  "workspace_cleaned": true,
+  "validation_profile_fingerprints": {
+    "go_test_all": "632018ab1cf493c43c563b853e621873017ec6768e35f75a028e77a311f26471"
+  }
+}

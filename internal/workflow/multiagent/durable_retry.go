@@ -517,7 +517,18 @@ func (r *DurableRuntime) scheduleRoleRetry(ctx context.Context, record DurableRu
 	}
 	var safeFailure *subagent.SafeFailureError
 	if errors.As(failure, &safeFailure) && safeFailure != nil && safeFailure.Code == "invalid_proposal_diff" {
-		feedback := boundedRecoveryFeedback(correctionFeedback(safeFailure.Code))
+		// Option A (Batch 8): bounded retry feedback. When the failure carries a
+		// deterministic structural diagnostic, name the rule and counts in one
+		// sentence; otherwise fall back to the generic contract feedback. This
+		// stays within the 512-byte recovery feedback bound enforced by
+		// boundedRecoveryFeedback.
+		feedback := ""
+		if safeFailure.DiagRule != "" {
+			feedback = "The proposal was not executed: the unified diff failed structural validation (" + safeFailure.DiagRule + ": " + safeFailure.DiagDetail + "). Resend apply_patch_proposal with a corrected complete unified diff and the exact base_sha."
+		} else {
+			feedback = correctionFeedback(safeFailure.Code)
+		}
+		feedback = boundedRecoveryFeedback(feedback)
 		if feedback != "" {
 			state.RecoveryFeedback = feedback
 			state.Corrections = append(state.Corrections, RetryCorrection{

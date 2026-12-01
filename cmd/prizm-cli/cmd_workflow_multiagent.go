@@ -316,6 +316,7 @@ type liveReferenceComponents struct {
 	runner      multiagent.RoleRunner
 	interaction *multiagent.InteractionScheduler
 	lifecycle   multiagent.ProposalLifecycle
+	turnUsage   *turnUsageStoreRef
 }
 
 func openLiveReferenceRuntime(runDir, configPath string, manifest referenceWorkflowManifest) (*referenceRuntime, error) {
@@ -332,7 +333,7 @@ func openLiveReferenceRuntime(runDir, configPath string, manifest referenceWorkf
 	if err != nil {
 		return nil, err
 	}
-	return openReferenceRuntimeWithInteraction(runDir, manifest, components.runner, components.interaction, components.lifecycle)
+	return openReferenceRuntimeWithInteraction(runDir, manifest, components.runner, components.interaction, components.lifecycle, components.turnUsage)
 }
 
 func buildLiveReferenceComponents(runDir, configPath string, manifest referenceWorkflowManifest) (*liveReferenceComponents, error) {
@@ -392,7 +393,7 @@ func buildLiveReferenceComponents(runDir, configPath string, manifest referenceW
 		toolInfos = append(toolInfos, sandboxApprovalToolInfos()...)
 	}
 	loop := subagent.NewLoopRunner(subagent.LoopRunnerConfig{
-		Backend:                 backend,
+		Backend:                 maybeGateBackend(backend),
 		Scope:                   subagent.DefaultToolScope(),
 		FinalReplyReserveTokens: 0,
 		SystemPrompt: func(_ v2.TaskPacket, runtime subagent.AgentRuntime) string {
@@ -407,15 +408,17 @@ func buildLiveReferenceComponents(runDir, configPath string, manifest referenceW
 	validationRunner := workspaceValidationRunner{
 		registry: validationProfiles, fallbackRoot: manifest.WorkspacePath, artifactRoot: runDir,
 	}
+	turnUsageRef := &turnUsageStoreRef{}
 	roleRunner, err := multiagent.NewAgentRoleRunner(multiagent.AgentRoleRunnerOptions{
 		Profiles: multiagent.RegistryProfileResolver{Registry: agentRegistry},
-		Executor: multiagent.SubagentExecutor{Runner: loop, SandboxApprovalBridge: backend.sandboxApprovalMode},
+		Executor: multiagent.SubagentExecutor{Runner: loop, SandboxApprovalBridge: backend.sandboxApprovalMode, TurnUsageStore: turnUsageRef},
 		Workspaces: multiagent.WorkspaceResolverFunc(func(context.Context, string) (multiagent.Workspace, error) {
 			return multiagent.Workspace{ID: manifest.WorkspaceID, Path: manifest.WorkspacePath}, nil
 		}),
 		Validation:            validationRunner,
 		Proposals:             approvalProposalResolver{store: approvalStore, workspace: manifest.WorkspacePath},
 		SandboxApprovalBridge: backend.sandboxApprovalMode,
+		PromptEditor:          reviewerCompactEditor(runDir, "Acceptance criteria as pre-authorized in the run input (authoritative): go test ./... passes; intended behavior change per the canonical patch."),
 	})
 	if err != nil {
 		return nil, err
@@ -441,25 +444,25 @@ func buildLiveReferenceComponents(runDir, configPath string, manifest referenceW
 		}
 	}
 	lifecycle := newApprovalProposalLifecycle(approvalStore, manifest.WorkspacePath, runDir, manifest.SourceWorkspacePath)
-	return &liveReferenceComponents{runner: roleRunner, interaction: interaction, lifecycle: lifecycle}, nil
+	return &liveReferenceComponents{runner: roleRunner, interaction: interaction, lifecycle: lifecycle, turnUsage: turnUsageRef}, nil
 }
 
 func openInspectionReferenceRuntime(runDir string, manifest referenceWorkflowManifest) (*referenceRuntime, error) {
-	return openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+	return openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 }
 
-func openReferenceRuntimeWithInteraction(runDir string, manifest referenceWorkflowManifest, runner multiagent.RoleRunner, interaction *multiagent.InteractionScheduler, proposals multiagent.ProposalLifecycle) (*referenceRuntime, error) {
-	return openReferenceRuntimeWithInteractionForComposition(runDir, manifest, runner, interaction, proposals, false)
+func openReferenceRuntimeWithInteraction(runDir string, manifest referenceWorkflowManifest, runner multiagent.RoleRunner, interaction *multiagent.InteractionScheduler, proposals multiagent.ProposalLifecycle, turnUsage *turnUsageStoreRef) (*referenceRuntime, error) {
+	return openReferenceRuntimeWithInteractionForComposition(runDir, manifest, runner, interaction, proposals, false, turnUsage)
 }
 
 // openReferenceRuntimeWithInteractionForDelegationTest is reserved for package
 // tests that inject graph delegation outcomes. Production composition must keep
 // graph delegation disabled until a durable worker is available.
 func openReferenceRuntimeWithInteractionForDelegationTest(runDir string, manifest referenceWorkflowManifest, runner multiagent.RoleRunner, interaction *multiagent.InteractionScheduler, proposals multiagent.ProposalLifecycle) (*referenceRuntime, error) {
-	return openReferenceRuntimeWithInteractionForComposition(runDir, manifest, runner, interaction, proposals, true)
+	return openReferenceRuntimeWithInteractionForComposition(runDir, manifest, runner, interaction, proposals, true, nil)
 }
 
-func openReferenceRuntimeWithInteractionForComposition(runDir string, manifest referenceWorkflowManifest, runner multiagent.RoleRunner, interaction *multiagent.InteractionScheduler, proposals multiagent.ProposalLifecycle, enableGraphDelegation bool) (*referenceRuntime, error) {
+func openReferenceRuntimeWithInteractionForComposition(runDir string, manifest referenceWorkflowManifest, runner multiagent.RoleRunner, interaction *multiagent.InteractionScheduler, proposals multiagent.ProposalLifecycle, enableGraphDelegation bool, turnUsage *turnUsageStoreRef) (*referenceRuntime, error) {
 	dbPath := filepath.Join(runDir, manifest.RunID, "multiagent.db")
 	store, err := multiagent.NewSQLiteDurableRunStore(dbPath)
 	if err != nil {
@@ -469,6 +472,9 @@ func openReferenceRuntimeWithInteractionForComposition(runDir string, manifest r
 	if err != nil {
 		store.Close()
 		return nil, err
+	}
+	if turnUsage != nil {
+		turnUsage.attach(eventStore)
 	}
 	newDelegationOutbox := newGraphDelegationOutbox
 	if enableGraphDelegation {

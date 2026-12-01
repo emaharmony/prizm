@@ -100,7 +100,7 @@ func (j *LLMJudge) Judge(test SoulTransferTest, response string) (*LLMJudgeResul
 			"prompt": truncatedPrompt,
 			"stream": false,
 			"options": map[string]any{
-				"temperature":    0, // Zero temp for maximum consistency
+				"temperature": 0, // Zero temp for maximum consistency
 				"num_predict": 4096,
 			},
 		}
@@ -129,7 +129,6 @@ func (j *LLMJudge) Judge(test SoulTransferTest, response string) (*LLMJudgeResul
 
 	return parseJudgeResponse(result.Response), nil
 }
-
 
 func buildJudgePrompt(test SoulTransferTest, response string) string {
 	return fmt.Sprintf(`You are an impartial judge evaluating an AI agent's response. Score strictly and honestly.

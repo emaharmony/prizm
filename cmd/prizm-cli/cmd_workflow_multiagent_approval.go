@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/emaharmony/prizm/internal/approval"
 	"github.com/emaharmony/prizm/internal/gitx"
@@ -31,7 +32,21 @@ func (r approvalProposalResolver) ResolveProposals(_ context.Context, query mult
 	}
 	refs := make([]multiagent.ProposalReference, 0)
 	for _, item := range approvals {
-		if item.CorrelationID != query.ExecutionKey || item.RequestedBy != query.AgentID {
+		if item.CorrelationID != query.ExecutionKey {
+			continue
+		}
+		if query.AgentID != "" {
+			if item.RequestedBy != query.AgentID {
+				continue
+			}
+		} else if query.Role != "" {
+			// Recovery lookup without a recorded agent id: the execution
+			// key format is "<runid>:<role>:<visit>"; require the role
+			// scope to match so lookups can never leak across roles.
+			if !approvalCorrelationMatchesRole(item.CorrelationID, query.Role) {
+				continue
+			}
+		} else {
 			continue
 		}
 		proposalID := item.ProposalID
@@ -46,6 +61,16 @@ func (r approvalProposalResolver) ResolveProposals(_ context.Context, query mult
 	}
 	sort.Slice(refs, func(i, j int) bool { return refs[i].ProposalID < refs[j].ProposalID })
 	return refs, nil
+}
+
+// approvalCorrelationMatchesRole reports whether a recorded approval
+// correlation id ("<runid>:<role>:<visit>") carries the queried role scope.
+func approvalCorrelationMatchesRole(correlation string, role multiagent.Role) bool {
+	parts := strings.Split(correlation, ":")
+	if len(parts) != 3 {
+		return false
+	}
+	return parts[1] == string(role)
 }
 
 func (r approvalProposalResolver) ValidateTrustedTreeBasis(ctx context.Context, basis gitx.TrustedTreeBasis, workspace multiagent.Workspace) error {

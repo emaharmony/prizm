@@ -67,8 +67,7 @@ func ReportFromEvents(runID string, r io.Reader) (*CostReport, error) {
 }
 
 func usageFromEvent(evt event.Event) *TokenUsage {
-	if evt.Metadata.TokenUsage != nil {
-		tu := evt.Metadata.TokenUsage
+	if tu := evt.Metadata.TokenUsage; tu != nil {
 		total := tu.TotalTokens
 		if total == 0 {
 			total = tu.PromptTokens + tu.CompletionTokens
@@ -90,5 +89,63 @@ func usageFromEvent(evt event.Event) *TokenUsage {
 		}
 		return &TokenUsage{TotalTokens: evt.Metadata.TokenCost, EstimatedCostUsd: EstimateCost(model, evt.Metadata.TokenCost)}
 	}
-	return nil
+	// Fallback (R9 finding, Batch 5): CLI single-shot runs (prizm run) emit token
+	// counts as payload fields on prizm.llm.completed ("prompt_tokens",
+	// "output_tokens") without attaching metadata.token_usage/token_cost, so the
+	// metadata paths above return nil and `prizm cost` reports zeros for real
+	// runs. Read the payload fields directly. A payload presence flag wins over
+	// absent ones so a genuinely zero-token completion is distinguishable from a
+	// run with no usage information at all.
+	prompt, hasPrompt := intField(evt.Payload, "prompt_tokens")
+	output, hasOutput := intField(evt.Payload, "output_tokens")
+	if !hasPrompt && !hasOutput {
+		return nil
+	}
+	model, _ := evt.Payload["model"].(string)
+	if model == "" {
+		model = evt.Metadata.Model
+	}
+	total := 0
+	if hasPrompt {
+		total += prompt
+	}
+	if hasOutput {
+		total += output
+	}
+	// Split-pricing when both counts are known (output is usually priced
+	// higher); total-token pricing is the fallback when only one field exists.
+	var costUSD float64
+	if total > 0 {
+		if hasPrompt && hasOutput {
+			costUSD = EstimateCostSplit(model, prompt, output)
+		} else {
+			costUSD = EstimateCost(model, total)
+		}
+	}
+	return &TokenUsage{PromptTokens: prompt, CompletionTokens: output, TotalTokens: total, EstimatedCostUsd: costUSD, CostKnown: HasPricing(model)}
+}
+
+// intField extracts a non-negative int from a payload value that may arrive as
+// float64 (encoding/json numbers) or int (in-memory construction). It reports
+// presence separately so zero-valued fields stay distinguishable from missing
+// ones.
+func intField(payload map[string]any, key string) (int, bool) {
+	v, ok := payload[key]
+	if !ok || v == nil {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case float64:
+		if n < 0 {
+			return 0, false
+		}
+		return int(n), true
+	case int:
+		if n < 0 {
+			return 0, false
+		}
+		return n, true
+	default:
+		return 0, false
+	}
 }

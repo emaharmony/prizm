@@ -39,7 +39,7 @@ func newProposalControllerFixture(t *testing.T, runID string) proposalController
 	if err := writeReferenceManifest(runDir, manifest); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	rt, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+	rt, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("open runtime: %v", err)
 	}

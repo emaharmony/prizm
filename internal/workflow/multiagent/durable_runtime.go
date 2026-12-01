@@ -797,6 +797,25 @@ func (r *DurableRuntime) drive(
 				}
 				continue
 			}
+			if record.Waiting != nil && record.Waiting.Kind == "execution_reconciliation" {
+				// Batch 12 §1: an existing reconciliation wait is re-verified
+				// against durable + workspace evidence on every resume. A
+				// proven-applied mutation converts to the approved-task
+				// pipeline; anything else stays fail-closed.
+				if refs, applies, recovered, reason := r.recoverUncertainMutation(ctx, record); recovered {
+					var reconcileErr error
+					record, reconcileErr = r.completeReconciledMutation(ctx, record, refs, applies)
+					if reconcileErr != nil {
+						return record.State, reconcileErr
+					}
+					continue
+				} else if reason != "" {
+					r.buffer.Emit(event.NewEvent(event.EventMultiAgentRecoveryFailed, durableEventSource, map[string]any{
+						"run_id": record.State.RunID, "workflow_id": record.State.WorkflowID,
+						"status": "unavailable", "reason": "mutation reconciliation: " + reason,
+					}).WithCorrelationID(record.State.RunID))
+				}
+			}
 			if record.Waiting == nil || !record.Waiting.SafeToRetry {
 				return record.State, waitingError(record)
 			}
@@ -1901,6 +1920,19 @@ func (r *DurableRuntime) pauseUncertainExecution(
 	ctx context.Context,
 	record DurableRun,
 ) (DurableRun, error) {
+	// Batch 12 §1: BEFORE pausing, attempt durable reconciliation of the
+	// uncertain mutation. A proven-applied proposal set converts the
+	// uncertain pause into the regular approved-task pipeline (approval
+	// binding + tree-basis verification still run on resume); a proven
+	// unapplied or ambiguous state keeps the fail-closed pause.
+	if refs, applies, recovered, reason := r.recoverUncertainMutation(ctx, record); recovered {
+		return r.completeReconciledMutation(ctx, record, refs, applies)
+	} else if reason != "" {
+		r.buffer.Emit(event.NewEvent(event.EventMultiAgentRecoveryFailed, durableEventSource, map[string]any{
+			"run_id": record.State.RunID, "workflow_id": record.State.WorkflowID,
+			"status": "unavailable", "reason": "mutation reconciliation: " + reason,
+		}).WithCorrelationID(record.State.RunID))
+	}
 	now := r.now().UTC()
 	role := record.State.CurrentRole
 	roleState := record.State.RoleStates[role]

@@ -147,6 +147,12 @@ type ProposalQuery struct {
 	RunID        string
 	ExecutionKey string
 	AgentID      string
+	// Role scopes a recovery lookup by role when the adapter agent id is
+	// not durably recorded (Batch 12 §1). Execution key already binds
+	// run+role+visit ("<runid>:<role>:<visit>"); recovery callers may set
+	// Role INSTEAD of AgentID and the resolver matches on execution key
+	// plus the correlation record's role scope.
+	Role Role
 }
 
 // ProposalResolver reads proposal records created by an agent execution.
@@ -184,6 +190,7 @@ func (f ValidationRunnerFunc) RunValidation(
 // agent execution seam.
 type AgentExecutionRequest struct {
 	RunID                        string
+	WorkflowID                   string
 	TaskID                       string
 	ExecutionKey                 string
 	Role                         Role

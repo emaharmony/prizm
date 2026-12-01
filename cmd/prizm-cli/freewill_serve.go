@@ -262,9 +262,15 @@ func (r *freewillServeRuntime) Close() {
 	sub, cancel, done := r.sub, r.cancel, r.done
 	r.sub, r.cancel, r.done = nil, nil, nil
 	r.mu.Unlock()
-	if sub != nil { _ = sub.Unsubscribe() }
-	if cancel != nil { cancel() }
-	if done != nil { <-done }
+	if sub != nil {
+		_ = sub.Unsubscribe()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
 	if r.events != nil {
 		_ = r.events.Close()
 	}

@@ -1,0 +1,352 @@
+// Package budgetsup implements an evaluation-only budget supervisor for
+// Batch 8 §1: reserve-before-call admission control over provider attempts.
+//
+// It is intentionally separate from the runtime BudgetLimits in
+// internal/workflow/multiagent/config.go: those bound a single run's internal
+// accounting; this supervisor bounds a whole evaluation session across runs,
+// including retries and concurrent reservations, and refuses admission when
+// any ceiling is reached. Unknown usage is never counted as zero — see
+// ReserveUnknown.
+package budgetsup
+
+import (
+	"errors"
+	"sync"
+	"time"
+)
+
+// Limits are the hard ceilings for one supervised evaluation session.
+type Limits struct {
+	MaxAttempts      int           // provider attempts (reserved calls + in-flight)
+	MaxInputTokens   int64         // cumulative observed input tokens
+	MaxOutputTokens  int64         // cumulative observed output tokens
+	WallClock        time.Duration // session deadline for NEW admissions
+	HeadroomInputPct int           // conservative in-flight estimate headroom (default 25)
+}
+
+// DefaultHeadroomInputPct is used when HeadroomInputPct is zero.
+const DefaultHeadroomInputPct = 25
+
+// ErrBudgetExhausted is returned when admission is refused. Callers must stop
+// issuing new work; no partial reservations are created.
+var ErrBudgetExhausted = errors.New("budgetsup: budget exhausted, admission refused")
+
+// Usage is one completed provider call's observed consumption. A call whose
+// usage could not be read must report Unknown=true instead of zero values.
+type Usage struct {
+	InputTokens   int64
+	OutputTokens  int64
+	UnknownInput  bool
+	UnknownOutput bool
+}
+
+// reservation is an in-flight or completed attempt.
+type reservation struct {
+	id        int
+	unknownIn bool
+	unknownOt bool
+	in        int64
+	ot        int64
+	done      bool
+}
+
+// Supervisor gates admission against the configured Limits.
+type Supervisor struct {
+	mu       sync.Mutex
+	limits   Limits
+	attempts int
+	reserved int
+	in       int64
+	ot       int64
+	unknownN int
+	started  time.Time
+	nextID   int
+	res      map[int]*reservation
+	stopped  bool
+	stopAt   time.Time
+	stopWhy  string
+}
+
+// New starts a supervisor with the given limits; the wall clock starts now.
+func New(l Limits) *Supervisor {
+	if l.HeadroomInputPct <= 0 {
+		l.HeadroomInputPct = DefaultHeadroomInputPct
+	}
+	return &Supervisor{limits: l, started: time.Now(), res: map[int]*reservation{}}
+}
+
+// elapsedReports lets tests inject the clock; production uses time.Now.
+var elapsedReports = func(s *Supervisor) time.Duration { return time.Since(s.started) }
+
+// Reserve admits one provider attempt, or refuses with ErrBudgetExhausted.
+// In-flight input consumption is estimated conservatively: every active
+// reservation adds its last observed input size (or the min-estimate floor)
+// plus headroom to the projected total before admission is decided.
+func (s *Supervisor) Reserve() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return ErrBudgetExhausted
+	}
+	if s.limits.WallClock > 0 && elapsedReports(s) >= s.limits.WallClock {
+		s.stopped = true
+		s.stopAt = time.Now()
+		s.stopWhy = "wall_clock_deadline"
+		return ErrBudgetExhausted
+	}
+	if s.limits.MaxAttempts >= 0 && s.attempts+1 > s.limits.MaxAttempts {
+		s.stopped = true
+		s.stopAt = time.Now()
+		s.stopWhy = "max_attempts"
+		return ErrBudgetExhausted
+	}
+	inFlightIn := s.inFlightInputEstimateLocked() + s.newCallInputEstimateLocked()
+	if s.limits.MaxInputTokens >= 0 && s.in+inFlightIn >= s.limits.MaxInputTokens {
+		s.stopped = true
+		s.stopAt = time.Now()
+		s.stopWhy = "max_input_tokens_projection"
+		return ErrBudgetExhausted
+	}
+	s.attempts++
+	s.reserved++
+	s.nextID++
+	s.res[s.nextID] = &reservation{id: s.nextID}
+	return nil
+}
+
+// inFlightInputEstimateLocked projects active reservations' input consumption:
+// their observed inputs so far plus headroom. Unknown-input reservations are
+// conservatively treated as consuming the session average (or 2K floor).
+func (s *Supervisor) inFlightInputEstimateLocked() int64 {
+	var observed int64
+	var observedN int
+	var unknownN int
+	for _, r := range s.res {
+		if r.done {
+			continue
+		}
+		if r.unknownIn {
+			unknownN++
+			continue
+		}
+		observed += r.in
+		observedN++
+	}
+	var projected int64
+	avg := int64(0)
+	if observedN > 0 {
+		avg = observed / int64(observedN)
+	}
+	if avg < 2000 {
+		avg = 2000
+	}
+	projected += observed
+	for i := 0; i < unknownN; i++ {
+		projected += avg
+	}
+	if projected > 0 && s.limits.HeadroomInputPct > 0 {
+		projected += projected * int64(s.limits.HeadroomInputPct) / 100
+	}
+	return projected
+}
+
+// newCallInputEstimateLocked estimates the not-yet-issued call's input at the
+// session average (or the 2K floor when no history) plus headroom.
+func (s *Supervisor) newCallInputEstimateLocked() int64 {
+	var observed int64
+	var observedN int
+	for _, r := range s.res {
+		if r.unknownIn {
+			continue
+		}
+		observed += r.in
+		observedN++
+	}
+	avg := int64(2000)
+	if observedN > 0 {
+		if x := observed / int64(observedN); x > avg {
+			avg = x
+		}
+	}
+	if s.limits.HeadroomInputPct > 0 {
+		avg += avg * int64(s.limits.HeadroomInputPct) / 100
+	}
+	return avg
+}
+
+// Complete records a finished call's actual usage and releases its
+// reservation. Unknown dimensions are counted at a conservative floor (2000
+// input / 500 output) — never as zero — and logged in the totals' unknown
+// counters for disclosure.
+func (s *Supervisor) Complete(id int, u Usage) (inCharge, otCharge int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.res[id]
+	if !ok {
+		return 0, 0
+	}
+	const unknownInputFloor = int64(2000)
+	const unknownOutputFloor = int64(500)
+	if u.UnknownInput {
+		r.unknownIn = true
+		r.in = unknownInputFloor
+		s.unknownN++
+	} else {
+		r.in = u.InputTokens
+	}
+	if u.UnknownOutput {
+		r.unknownOt = true
+		r.ot = unknownOutputFloor
+		s.unknownN++
+	} else {
+		r.ot = u.OutputTokens
+	}
+	s.in += r.in
+	s.ot += r.ot
+	r.done = true
+	s.reserved--
+	if s.limits.MaxInputTokens >= 0 && s.in >= s.limits.MaxInputTokens {
+		s.stopped = true
+		s.stopAt = time.Now()
+		s.stopWhy = "max_input_tokens_observed"
+	}
+	if s.limits.MaxOutputTokens >= 0 && s.ot >= s.limits.MaxOutputTokens {
+		s.stopped = true
+		s.stopAt = time.Now()
+		s.stopWhy = "max_output_tokens_observed"
+	}
+	return r.in, r.ot
+}
+
+// Cancel releases a reservation that will not complete (crash/cancel path).
+func (s *Supervisor) Cancel(id int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r, ok := s.res[id]; ok && !r.done {
+		delete(s.res, id)
+		s.reserved--
+	}
+}
+
+// Stop halts all future admissions immediately (cancellation path).
+func (s *Supervisor) Stop(reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = true
+	s.stopAt = time.Now()
+	s.stopWhy = reason
+}
+
+// Snapshot returns a consistent ledger view for evidence.
+func (s *Supervisor) Snapshot() (attempts, reserved int, in, ot int64, unknown int, stopped bool, stopWhy string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.attempts, s.reserved, s.in, s.ot, s.unknownN, s.stopped, s.stopWhy
+}
+
+// inFlightOutputFloorLocked: unknown-output reservations are conservatively
+// charged the 500-token floor each.
+func (s *Supervisor) inFlightOutputFloorLocked() int64 {
+	var out int64
+	for _, r := range s.res {
+		if r.done {
+			continue
+		}
+		if r.unknownOt {
+			out += 500
+		}
+	}
+	return out
+}
+
+// ProjectAdmission verifies (without holding) that one future call
+// consuming extraIn input and extraOut output would fit the ceilings given
+// observed usage and in-flight reservations. Used to stop BEFORE a mutating
+// prerequisite tool when the finalization that must follow it would not be
+// admitted (Batch 12 §2). Projections are estimates, never guarantees.
+func (s *Supervisor) ProjectAdmission(extraIn, extraOut int64) (bool, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return false, "supervisor stopped: " + s.stopWhy
+	}
+	if s.limits.MaxAttempts >= 0 && s.attempts+1 > s.limits.MaxAttempts {
+		return false, "attempt ceiling"
+	}
+	projectedOut := s.ot + s.inFlightOutputFloorLocked() + extraOut
+	if s.limits.MaxOutputTokens >= 0 && projectedOut > s.limits.MaxOutputTokens {
+		return false, "output ceiling with finalization reserve"
+	}
+	projectedIn := s.in + s.inFlightInputEstimateLocked() + s.newCallInputEstimateLocked() + extraIn
+	if s.limits.MaxInputTokens >= 0 && projectedIn > s.limits.MaxInputTokens {
+		return false, "input ceiling with finalization reserve"
+	}
+	return true, ""
+}
+
+// ReservationID is returned by Reserve on success. Reserve returning nil
+// error must be paired with exactly one Complete or Cancel.
+type ReservationID = int
+
+// State is a JSON-serializable snapshot of the supervisor ledger. Restarted
+// processes Load it to avoid silently resetting the tranche ledger.
+type State struct {
+	Attempts   int       `json:"attempts"`
+	In         int64     `json:"input_tokens"`
+	Out        int64     `json:"output_tokens"`
+	Unknown    int       `json:"unknown_usage_events"`
+	Stopped    bool      `json:"stopped"`
+	StopReason string    `json:"stop_reason,omitempty"`
+	StartedAt  time.Time `json:"started_at"`
+}
+
+// SnapshotState returns the durable ledger state (stopped/reserved excluded:
+// in-flight reservations die with the process and are re-projected after
+// restart, never forgotten — they count toward attempts when re-admitted).
+func (s *Supervisor) SnapshotState() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return State{
+		Attempts: s.attempts, In: s.in, Out: s.ot, Unknown: s.unknownN,
+		Stopped: s.stopped, StopReason: s.stopWhy, StartedAt: s.started,
+	}
+}
+
+// Restore applies a previously saved state into this supervisor: totals and
+// stop decision are merged (max for attempts/tokens so neither process
+// undercounts); future admissions are refused if the restored state stopped.
+func (s *Supervisor) Restore(prev State) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if prev.Attempts > s.attempts {
+		s.attempts = prev.Attempts
+	}
+	if prev.In > s.in {
+		s.in = prev.In
+	}
+	if prev.Out > s.ot {
+		s.ot = prev.Out
+	}
+	if prev.Unknown > s.unknownN {
+		s.unknownN = prev.Unknown
+	}
+	if !prev.StartedAt.IsZero() && prev.StartedAt.Before(s.started) {
+		s.started = prev.StartedAt
+	}
+	if prev.Stopped {
+		s.stopped = true
+		if prev.StopReason != "" {
+			s.stopWhy = prev.StopReason
+		}
+	}
+}
+
+// ReserveWithID is Reserve returning the reservation identity.
+func (s *Supervisor) ReserveWithID() (int, error) {
+	if err := s.Reserve(); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nextID, nil
+}
