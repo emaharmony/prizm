@@ -48,7 +48,6 @@ type reservation struct {
 	in        int64
 	ot        int64
 	done      bool
-	usedAt    time.Time
 }
 
 // Supervisor gates admission against the configured Limits.

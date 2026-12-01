@@ -60,17 +60,6 @@ func (s *stubProposalLifecycle) Reconcile(context.Context, ProposalOperation) (P
 	}
 }
 
-type captureEvents struct{ kinds []string }
-
-func (c *captureEvents) Start() error { return nil }
-func (c *captureEvents) Publish(evt interface{}) error {
-	type typeGetter interface{ Type() string }
-	if g, ok := evt.(typeGetter); ok {
-		c.kinds = append(c.kinds, g.Type())
-	}
-	return nil
-}
-
 // seededPausedRecord drives a real workflow visit into the durable
 // execution_reconciliation pause (fail-closed baseline) and returns the
 // loaded record — a contract-valid uncertain record produced by the runtime
