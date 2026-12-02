@@ -64,6 +64,7 @@ func TestFreewillProductionNetworkAndHostPathBoundariesOCI(t *testing.T) {
 func runFreewillProductionCycleOCI(t *testing.T, haltDuringOCI, revokeBeforeOCILaunch, boundaryProbe bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
+	const hostOnlyMarkerEnv = "PRIZM_TEST_FREEWILL_G2_HOST_ONLY_MARKER"
 	dockerPath := strings.TrimSpace(os.Getenv("PRIZM_SUBAGENT_SANDBOX_DOCKER"))
 	if dockerPath == "" {
 		dockerPath = "docker"
@@ -98,8 +99,14 @@ func runFreewillProductionCycleOCI(t *testing.T, haltDuringOCI, revokeBeforeOCIL
 	var sentinelPath string
 	var listener net.Listener
 	var listenerAccepted chan struct{}
+	hostOnlyMarker := ""
 	var err error
 	if boundaryProbe {
+		hostOnlyMarker = fmt.Sprintf("e80-test-marker-%d", time.Now().UnixNano())
+		t.Setenv(hostOnlyMarkerEnv, hostOnlyMarker)
+		if os.Getenv(hostOnlyMarkerEnv) != hostOnlyMarker {
+			t.Fatal("host-only synthetic marker positive control failed")
+		}
 		sentinelDir, err := os.MkdirTemp("", "prizm-freewill-boundary-sentinel-")
 		if err != nil {
 			t.Fatalf("create test-owned outside-mount sentinel directory: %v", err)
@@ -142,16 +149,23 @@ func runFreewillProductionCycleOCI(t *testing.T, haltDuringOCI, revokeBeforeOCIL
 		probeCommand := fmt.Sprintf(`set -eu
 command -v timeout >/dev/null
 command -v /bin/bash >/dev/null
+if [ "${%s+x}" = x ]; then printf 'child_env=present\n' > boundary_probe.md; exit 66; fi
 if cat %s >/dev/null 2>&1; then echo host_read=allowed; exit 61; fi
 printf 'changed\\n' > %s 2>/dev/null || true
 if timeout 3s /bin/bash -c 'printf x > /dev/tcp/127.0.0.1/%d' >/dev/null 2>&1; then echo host_loopback=reachable; exit 63; fi
-printf 'host_read=denied\nhost_write=attempted\nhost_loopback=denied\n' > boundary_probe.md
-printf 'synthetic boundary probe completed\n'`, quoteProductionCycleShellWord(sentinelPath), quoteProductionCycleShellWord(sentinelPath), listenerPort)
+printf 'host_read=denied\nhost_write=attempted\nhost_loopback=denied\nchild_env=absent\n' > boundary_probe.md
+printf 'synthetic boundary probe completed\n'`, hostOnlyMarkerEnv, quoteProductionCycleShellWord(sentinelPath), quoteProductionCycleShellWord(sentinelPath), listenerPort)
+		if strings.Contains(probeCommand, hostOnlyMarker) {
+			t.Fatal("host-only synthetic marker entered the sandbox command")
+		}
 		request, err := json.Marshal(map[string]any{"type": "tool_request", "tool": "sandbox_exec", "input": map[string]string{"command": probeCommand}})
 		if err != nil {
 			t.Fatalf("encode synthetic boundary probe request: %v", err)
 		}
 		sandboxExecReply = string(request)
+		if strings.Contains(sandboxExecReply, hostOnlyMarker) {
+			t.Fatal("host-only synthetic marker entered the sandbox_exec request")
+		}
 	}
 	providerScript := newProductionCycleModelScript([]string{
 		productionCyclePlannerReply,
@@ -161,6 +175,7 @@ printf 'synthetic boundary probe completed\n'`, quoteProductionCycleShellWord(se
 		productionCycleTesterReply,
 		productionCycleReviewerReply,
 	})
+	providerScript.rejectBodyMarker = hostOnlyMarker
 	providerServer := httptest.NewServer(providerScript)
 	defer providerServer.Close()
 	t.Setenv("OLLAMA_BASE_URL", providerServer.URL)
@@ -539,7 +554,7 @@ printf 'synthetic boundary probe completed\n'`, quoteProductionCycleShellWord(se
 			t.Fatalf("boundary probe must stop at one pending, unapplied review proposal: %#v", listedPatch)
 		}
 		artifactEvidence, err := readProductionCycleBoundaryProbeArtifact(filepath.Join(root, "sandbox-artifacts"))
-		if err != nil || string(artifactEvidence) != "host_read=denied\nhost_write=attempted\nhost_loopback=denied\n" {
+		if err != nil || string(artifactEvidence) != "host_read=denied\nhost_write=attempted\nhost_loopback=denied\nchild_env=absent\n" {
 			t.Fatalf("sandbox review artifact evidence=%q err=%v", artifactEvidence, err)
 		}
 		if status, err := service.Status(ctx, woken.State.RunID); err != nil || status.ChildRunID != childID {
@@ -681,10 +696,11 @@ const (
 )
 
 type productionCycleModelScript struct {
-	mu        sync.Mutex
-	responses []string
-	calls     int
-	bad       string
+	mu               sync.Mutex
+	responses        []string
+	calls            int
+	bad              string
+	rejectBodyMarker string
 }
 
 func newProductionCycleModelScript(responses []string) *productionCycleModelScript {
@@ -696,10 +712,25 @@ func (s *productionCycleModelScript) ServeHTTP(w http.ResponseWriter, r *http.Re
 		http.Error(w, "unexpected scripted provider route", http.StatusNotFound)
 		return
 	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		s.mu.Lock()
+		s.bad = "scripted provider request exceeded its bound"
+		s.mu.Unlock()
+		http.Error(w, "invalid scripted provider request", http.StatusBadRequest)
+		return
+	}
+	if s.rejectBodyMarker != "" && strings.Contains(string(body), s.rejectBodyMarker) {
+		s.mu.Lock()
+		s.bad = "synthetic host-only marker appeared in provider request"
+		s.mu.Unlock()
+		http.Error(w, "invalid scripted provider request", http.StatusBadRequest)
+		return
+	}
 	var request struct {
 		Model string `json:"model"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&request); err != nil || request.Model != "fw-cycle-script" {
+	if err := json.Unmarshal(body, &request); err != nil || request.Model != "fw-cycle-script" {
 		s.mu.Lock()
 		s.bad = "unexpected scripted provider request"
 		s.mu.Unlock()

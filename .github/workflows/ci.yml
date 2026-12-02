@@ -57,6 +57,12 @@ jobs:
         env:
           PRIZM_SANDBOX_OCI_CONFORMANCE: "1"
         run: go test ./internal/sandbox -run '^TestSandboxOCIConformance$' -count=1 -v
+      - name: Run composed Freewill OCI environment boundary
+        env:
+          PRIZM_SANDBOX_OCI_CONFORMANCE: "1"
+        run: |
+          image="$(docker image inspect --format '{{index .RepoDigests 0}}' debian:bookworm-slim)"
+          PRIZM_SANDBOX_OCI_IMAGE="$image" go test ./cmd/prizm-cli -run '^TestFreewillProductionNetworkAndHostPathBoundariesOCI$' -count=1 -v
 
   test-windows:
     runs-on: windows-latest
