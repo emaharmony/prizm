@@ -41,11 +41,13 @@ func openEvalBudgetGate() *budgetsup.Session {
 	}
 	if raw := os.Getenv(evalBudgetEnvLimits); raw != "" {
 		var parsed struct {
-			MaxAttempts      int   `json:"max_attempts"`
-			MaxInputTokens   int64 `json:"max_input_tokens"`
-			MaxOutputTokens  int64 `json:"max_output_tokens"`
-			WallMinutes      int   `json:"wall_minutes"`
-			HeadroomInputPct int   `json:"headroom_input_pct"`
+			MaxAttempts        int            `json:"max_attempts"`
+			MaxInputTokens     int64          `json:"max_input_tokens"`
+			MaxOutputTokens    int64          `json:"max_output_tokens"`
+			WallMinutes        int            `json:"wall_minutes"`
+			HeadroomInputPct   int            `json:"headroom_input_pct"`
+			RoleAttemptBudgets map[string]int `json:"role_attempt_budgets"`
+			ReviewerReserve    int            `json:"reviewer_reserve"`
 		}
 		if data, err := os.ReadFile(raw); err == nil {
 			if jerr := json.Unmarshal(data, &parsed); jerr == nil {
@@ -53,6 +55,10 @@ func openEvalBudgetGate() *budgetsup.Session {
 				limits.MaxInputTokens = parsed.MaxInputTokens
 				limits.MaxOutputTokens = parsed.MaxOutputTokens
 				limits.HeadroomInputPct = parsed.HeadroomInputPct
+				if parsed.RoleAttemptBudgets != nil {
+					limits.RoleAttemptBudgets = parsed.RoleAttemptBudgets
+				}
+				limits.ReviewerReserve = parsed.ReviewerReserve
 				if parsed.WallMinutes > 0 {
 					limits.WallClock = time.Duration(parsed.WallMinutes) * time.Minute
 				}
