@@ -635,7 +635,7 @@ func freewillSelectionRecoveryFeedback(code string, snapshots ...freewill.Projec
 
 func freewillFlashSelectionRecoveryFeedback(code string, snapshot freewill.ProjectContextSnapshot) string {
 	switch code {
-	case "invalid_scored_ideas_json_size_or_encoding", "invalid_scored_ideas_json_duplicate_key", "invalid_scored_ideas_json_trailing_content", "invalid_scored_ideas_json_syntax", "invalid_scored_ideas_json_wrong_shape":
+	case "invalid_scored_ideas_json_size_or_encoding", "invalid_scored_ideas_json_duplicate_key", "invalid_scored_ideas_json_trailing_content", "invalid_scored_ideas_json_syntax":
 		return "Return one JSON object matching the supplied schema with exactly three candidates, or an empty candidates array and sleep=true. Each candidate needs idea, integer score from 0 to 100, nonempty factors array, rationale, basis_refs, uncertainty, and optional project_action_id. No aliases, prose, fences, or extra keys."
 	case "invalid_scored_ideas_count":
 		return "Return one JSON object matching the supplied schema with exactly three candidates, or an empty candidates array and sleep=true. Do not return one or two candidates."
@@ -653,6 +653,8 @@ func freewillFlashSelectionRecoveryFeedback(code string, snapshot freewill.Proje
 		return "Return only JSON matching the supplied schema. This selector has no tools; provide three bounded decision-only candidates or the empty-candidate sleep form."
 	case "invalid_scored_ideas_json_unknown_field":
 		return "Return JSON matching the supplied schema: exactly three candidates or an empty list with sleep=true. Use only idea, score, factors, rationale, basis_refs, uncertainty, and project_action_id. No aliases or extra fields."
+	case "invalid_scored_ideas_json_wrong_shape":
+		return "Return schema-valid JSON. For three candidates, set sleep=false; each candidate uses idea:string, score:integer (0-100), factors:nonempty array of allowed strings, and rationale:string (30-500 characters, at least six words). Optional basis_refs is an array of strings; uncertainty and project_action_id are strings. For sleep, use candidates:[] and sleep=true. No aliases, extra fields, or prose."
 	case "invalid_scored_ideas_factors":
 		return "Return one JSON object matching the supplied schema. Each of exactly three candidates needs a nonempty factors array using only scope_fit, feasibility, impact, novelty, or readiness. Do not add ratings or annotations."
 	case "invalid_scored_ideas_score":

@@ -1309,9 +1309,90 @@ func TestFreewillFlashSelectionRecoveryFeedbackMatchesJSONSchema(t *testing.T) {
 			}
 		})
 	}
+	wrongShape := freewillFlashSelectionRecoveryFeedback("invalid_scored_ideas_json_wrong_shape", snapshot)
+	for _, want := range []string{"sleep=false", "score:integer", "factors:nonempty array", "basis_refs is an array of strings", "candidates:[] and sleep=true"} {
+		if !strings.Contains(wrongShape, want) {
+			t.Fatalf("wrong-shape correction omitted schema type constraint %q: %q", want, wrongShape)
+		}
+	}
+	if len(wrongShape) > maxRecoveryFeedbackBytes {
+		t.Fatalf("wrong-shape correction exceeds recovery feedback budget: %d", len(wrongShape))
+	}
 	legacy := freewillSelectionRecoveryFeedback("invalid_project_basis", snapshot)
 	if !strings.Contains(legacy, "BASIS_REFS") || strings.Contains(legacy, "JSON") {
 		t.Fatalf("generic legacy correction was changed by Flash-specific feedback: %q", legacy)
+	}
+}
+
+func TestFreewillJSONShapeMetadataSummarizesTypesWithoutValues(t *testing.T) {
+	const privateMarker = "DO_NOT_LEAK_SYNTHETIC_VALUE"
+	content := `{"candidates":[{"idea":"` + privateMarker + `","score":"` + privateMarker + `","factors":[17],"rationale":"` + privateMarker + `","basis_refs":[true],"uncertainty":9,"project_action_id":false}],"sleep":true,"extra":"` + privateMarker + `"}`
+	_, _, err := parseFreewillFlashIdeasJSON(content)
+	var parseErr *freewillScoredIdeaParseError
+	if !errors.As(err, &parseErr) || parseErr.Code != "json_wrong_shape" {
+		t.Fatalf("synthetic wrong-type response did not exercise strict decode failure: %v", err)
+	}
+	shape := freewillJSONShapeMetadata(content)
+	for _, want := range []string{
+		"candidate_count=1", "top_sleep:boolean_true", "candidate0_idea:string",
+		"candidate0_score:string", "candidate0_factors:array_of_integer",
+		"candidate0_rationale:string", "candidate0_basis_refs:array_of_boolean",
+		"candidate0_uncertainty:integer", "candidate0_project_action_id:boolean",
+		"unknown_top_keys=extra",
+	} {
+		if !strings.Contains(shape, want) {
+			t.Fatalf("safe JSON shape omitted %q: %s", want, shape)
+		}
+	}
+	if strings.Contains(shape, privateMarker) {
+		t.Fatalf("JSON shape diagnostic leaked a synthetic value: %s", shape)
+	}
+	wrongSleepType := `{"candidates":"` + privateMarker + `","sleep":"` + privateMarker + `","debug":"` + privateMarker + `"}`
+	wrongSleepShape := freewillJSONShapeMetadata(wrongSleepType)
+	if !strings.Contains(wrongSleepShape, "candidate_count=unknown") || !strings.Contains(wrongSleepShape, "top_sleep:string") || strings.Contains(wrongSleepShape, privateMarker) {
+		t.Fatalf("non-boolean sleep diagnostic was not typed and redacted: %s", wrongSleepShape)
+	}
+}
+
+func TestFreewillFlashScoreJSONNumbersNormalizeWithoutLooseningShape(t *testing.T) {
+	responseFor := func(scores string) string {
+		return `{"candidates":[` +
+			`{"idea":"Map dependencies","score":` + scores + `,"factors":["scope_fit"],"rationale":"This maps direct dependencies and identifies risky coupling for review."},` +
+			`{"idea":"Document service boundaries","score":` + scores + `,"factors":["impact"],"rationale":"Clear ownership notes help contributors route future work safely."},` +
+			`{"idea":"Review coverage gaps","score":` + scores + `,"factors":["feasibility"],"rationale":"A focused gap list guides later tests and review."}],"sleep":false}`
+	}
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{raw: "72", want: 72},
+		{raw: "72.49", want: 72},
+		{raw: "72.5", want: 73},
+		{raw: "99.9", want: 100},
+		{raw: "0.49", want: 0},
+		{raw: "0.5", want: 1},
+		{raw: "1e2", want: 100},
+	} {
+		ideas, sleep, err := parseFreewillFlashIdeasJSON(responseFor(tc.raw))
+		if err != nil || sleep || len(ideas) != 3 {
+			t.Fatalf("finite in-range numeric score %s was rejected: ideas=%d sleep=%t err=%v", tc.raw, len(ideas), sleep, err)
+		}
+		for _, idea := range ideas {
+			if idea.Score != tc.want {
+				t.Fatalf("score %s normalized to %d, want %d", tc.raw, idea.Score, tc.want)
+			}
+		}
+	}
+	for _, raw := range []string{"-0.1", "100.01", "1e309", `"72"`, "true", "[]", "null"} {
+		if _, _, err := parseFreewillFlashIdeasJSON(responseFor(raw)); err == nil {
+			t.Fatalf("invalid score token %s was accepted", raw)
+		}
+	}
+	unknown := strings.Replace(responseFor("72.5"), `"score":72.5`, `"score":72.5,"extra":"DO_NOT_LEAK"`, 1)
+	_, _, err := parseFreewillFlashIdeasJSON(unknown)
+	var parseErr *freewillScoredIdeaParseError
+	if !errors.As(err, &parseErr) || parseErr.Code != "json_unknown_field" {
+		t.Fatalf("numeric normalization loosened strict unknown-field rejection: %v", err)
 	}
 }
 

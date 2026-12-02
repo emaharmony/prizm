@@ -564,6 +564,8 @@ func e57SafeJSONShapeMetadata(value string) string {
 	var top, candidate, unknownTop, unknownCandidate string
 	objects := -1
 	authority := ""
+	candidateCount := ""
+	jsonTypes := ""
 	for _, field := range strings.Split(value, ";") {
 		key, item, ok := strings.Cut(field, "=")
 		if !ok {
@@ -583,9 +585,22 @@ func e57SafeJSONShapeMetadata(value string) string {
 				return ""
 			}
 			authority = item
+		case "candidate_count":
+			if item != "unknown" {
+				parsed, err := strconv.Atoi(item)
+				if err != nil || parsed < 0 || parsed > 4096 {
+					return ""
+				}
+			}
+			candidateCount = item
+		case "json_types":
+			if !e57SafeJSONTypeMetadata(item) {
+				return ""
+			}
+			jsonTypes = item
 		case "candidate_objects":
 			parsed, err := strconv.Atoi(item)
-			if err != nil || parsed < 0 || parsed > 3 {
+			if err != nil || parsed < 0 || parsed > 4096 {
 				return ""
 			}
 			objects = parsed
@@ -606,7 +621,87 @@ func e57SafeJSONShapeMetadata(value string) string {
 			}
 		}
 	}
-	return fmt.Sprintf("top_keys=%s;candidate_objects=%d;candidate_keys=%s;unknown_top_keys=%s;unknown_candidate_keys=%s;authority_key=%s", top, objects, candidate, unknownTop, unknownCandidate, authority)
+	parts := []string{fmt.Sprintf("top_keys=%s", top), fmt.Sprintf("candidate_objects=%d", objects), fmt.Sprintf("candidate_keys=%s", candidate), fmt.Sprintf("unknown_top_keys=%s", unknownTop), fmt.Sprintf("unknown_candidate_keys=%s", unknownCandidate), fmt.Sprintf("authority_key=%s", authority)}
+	if candidateCount != "" {
+		parts = append(parts, "candidate_count="+candidateCount)
+	}
+	if jsonTypes != "" {
+		parts = append(parts, "json_types="+jsonTypes)
+	}
+	return strings.Join(parts, ";")
+}
+
+func e57SafeJSONTypeMetadata(value string) bool {
+	if value == "unavailable" {
+		return true
+	}
+	typeNames := map[string]bool{
+		"array_empty": true, "array_mixed": true, "array_of_array": true,
+		"array_of_boolean": true, "array_of_integer": true, "array_of_invalid": true,
+		"array_of_null": true, "array_of_number": true, "array_of_object": true,
+		"array_of_string": true, "boolean": true, "boolean_false": true,
+		"boolean_true": true, "integer": true, "invalid": true, "null": true,
+		"number": true, "object": true, "string": true,
+	}
+	fieldNames := map[string]bool{
+		"top_candidates": true, "top_ideas": true, "top_sleep": true, "top_recommendation": true,
+		"idea": true, "score": true, "factors": true, "rationale": true,
+		"basis_refs": true, "uncertainty": true, "project_action_id": true,
+	}
+	pairs := strings.Split(value, ",")
+	if len(pairs) == 0 || len(pairs) > 32 {
+		return false
+	}
+	seen := make(map[string]bool, len(pairs))
+	for _, pair := range pairs {
+		field, typeName, ok := strings.Cut(pair, ":")
+		if !ok || seen[field] || !typeNames[typeName] {
+			return false
+		}
+		seen[field] = true
+		if field == "top_sleep" {
+			if typeName != "boolean" && typeName != "boolean_true" && typeName != "boolean_false" {
+				return false
+			}
+			continue
+		}
+		if strings.HasPrefix(field, "top_") {
+			if !fieldNames[field] {
+				return false
+			}
+			if typeName == "boolean_true" || typeName == "boolean_false" {
+				return false
+			}
+			continue
+		}
+		if strings.HasPrefix(field, "candidate") {
+			rest := strings.TrimPrefix(field, "candidate")
+			if len(rest) == 1 && rest[0] >= '0' && rest[0] <= '2' {
+				if typeName == "boolean_true" || typeName == "boolean_false" {
+					return false
+				}
+				continue
+			}
+			if len(rest) < 2 || rest[0] < '0' || rest[0] > '2' {
+				return false
+			}
+			if rest[1] == ':' {
+				if typeName == "boolean_true" || typeName == "boolean_false" {
+					return false
+				}
+				continue
+			}
+			if rest[1] != '_' || !fieldNames[rest[2:]] || strings.HasPrefix(rest[2:], "top_") {
+				return false
+			}
+			if typeName == "boolean_true" || typeName == "boolean_false" {
+				return false
+			}
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func TestE57SafeFailureDiagnosticSummaries(t *testing.T) {
@@ -641,6 +736,20 @@ func TestE57SafeFailureDiagnosticSummaries(t *testing.T) {
 	shapeSummary := strings.Join(e57SafeMapperDiagnosticSummary("[FREEWILL] mapper diagnostic stage=idea content_len=42 parser_code=invalid_scored_ideas_json_unknown_field json_shape={top_keys=analysis+candidates+sleep;candidate_objects=1;candidate_keys=idea+score+title;unknown_top_keys=analysis;unknown_candidate_keys=title;authority_key=false}"), "")
 	if !strings.Contains(shapeSummary, "unknown_top_keys=analysis") || !strings.Contains(shapeSummary, "unknown_candidate_keys=title") || !strings.Contains(shapeSummary, "authority_key=false") || strings.Contains(shapeSummary, "DO_NOT_LEAK") {
 		t.Fatalf("mapper summary did not preserve only field-name shape metadata: %s", shapeSummary)
+	}
+	typeMetadata := "top_candidates:array_of_object,top_sleep:boolean_true,candidate0_idea:string,candidate0_score:string,candidate0_factors:array_of_integer,candidate0_rationale:string"
+	if !e57SafeJSONTypeMetadata(typeMetadata) {
+		t.Fatal("safe JSON type validator rejected allowlisted field/type metadata")
+	}
+	typedShapeSummary := strings.Join(e57SafeMapperDiagnosticSummary("[FREEWILL] mapper diagnostic stage=idea parser_code=invalid_scored_ideas_json_wrong_shape json_shape={top_keys=candidates+sleep;candidate_objects=1;candidate_keys=idea+score+factors+rationale;unknown_top_keys=;unknown_candidate_keys=;authority_key=false;candidate_count=1;json_types="+typeMetadata+"}"), "")
+	for _, want := range []string{"candidate_count=1", "top_sleep:boolean_true", "candidate0_score:string", "candidate0_factors:array_of_integer"} {
+		if !strings.Contains(typedShapeSummary, want) {
+			t.Fatalf("mapper summary omitted safe JSON type metadata %q: %s", want, typedShapeSummary)
+		}
+	}
+	malformedTypeSummary := strings.Join(e57SafeMapperDiagnosticSummary("[FREEWILL] mapper diagnostic stage=idea parser_code=invalid_scored_ideas_json_wrong_shape json_shape={top_keys=candidates+sleep;candidate_objects=1;candidate_keys=idea;unknown_top_keys=;unknown_candidate_keys=;authority_key=false;candidate_count=1;json_types=candidate0_idea=string_DO_NOT_LEAK}"), "")
+	if strings.Contains(malformedTypeSummary, "DO_NOT_LEAK") || strings.Contains(malformedTypeSummary, "json_types=") {
+		t.Fatalf("mapper summary accepted unrecognized JSON type metadata: %s", malformedTypeSummary)
 	}
 }
 

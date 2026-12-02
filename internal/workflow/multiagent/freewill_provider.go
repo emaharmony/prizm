@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -127,12 +128,30 @@ type freewillFlashIdeaOutput struct {
 
 type freewillFlashIdeaProposal struct {
 	Idea            string   `json:"idea"`
-	Score           *int     `json:"score"`
+	Score           *freewillFlashScore `json:"score"`
 	Factors         []string `json:"factors"`
 	Rationale       string   `json:"rationale"`
 	BasisRefs       []string `json:"basis_refs,omitempty"`
 	Uncertainty     string   `json:"uncertainty,omitempty"`
 	ProjectActionID string   `json:"project_action_id,omitempty"`
+}
+
+// freewillFlashScore maps finite JSON numeric scores in [0,100] to the host's
+// integer score domain using deterministic nearest-integer rounding. Strings,
+// booleans, containers, null, and out-of-range values remain invalid.
+type freewillFlashScore int
+
+func (score *freewillFlashScore) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || !json.Valid(trimmed) || !(trimmed[0] == '-' || trimmed[0] >= '0' && trimmed[0] <= '9') {
+		return errors.New("Freewill score must be a JSON number")
+	}
+	value, err := strconv.ParseFloat(string(trimmed), 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 100 {
+		return errors.New("Freewill score must be finite and within 0 through 100")
+	}
+	*score = freewillFlashScore(math.Round(value))
+	return nil
 }
 
 type freewillFlashChoiceOutput struct {
@@ -407,7 +426,7 @@ func parseFreewillFlashIdeasJSON(content string) ([]freewillScoredIdea, bool, er
 		if len(idea.BasisRefs) > 16 || len(idea.Uncertainty) > 500 || strings.IndexFunc(idea.Uncertainty, unicode.IsControl) >= 0 {
 			return nil, false, freewillScoredIdeaFailure(freewillIdeaFailureStructure, len(seenIdeas))
 		}
-		ideas = append(ideas, freewillScoredIdea{Idea: idea.Idea, Score: *idea.Score, Factors: append([]string(nil), idea.Factors...), Rationale: idea.Rationale,
+		ideas = append(ideas, freewillScoredIdea{Idea: idea.Idea, Score: int(*idea.Score), Factors: append([]string(nil), idea.Factors...), Rationale: idea.Rationale,
 			BasisRefs: append([]string(nil), idea.BasisRefs...), Uncertainty: idea.Uncertainty, ProjectActionID: idea.ProjectActionID})
 	}
 	return ideas, false, nil
@@ -779,7 +798,157 @@ func freewillJSONShapeMetadata(content string) string {
 			authorityLike = authorityLike || isFreewillAuthorityField(key)
 		}
 	}
-	return fmt.Sprintf("top_keys=%s;candidate_objects=%d;candidate_keys=%s;unknown_top_keys=%s;unknown_candidate_keys=%s;authority_key=%t", topSummary, objectCount, keySummary(itemKeys), keySummary(unknownTop), keySummary(unknownIdea), authorityLike)
+	candidateCount, jsonTypes := freewillJSONTypeMetadata(top)
+	return fmt.Sprintf("top_keys=%s;candidate_objects=%d;candidate_keys=%s;unknown_top_keys=%s;unknown_candidate_keys=%s;authority_key=%t;candidate_count=%s;json_types=%s", topSummary, objectCount, keySummary(itemKeys), keySummary(unknownTop), keySummary(unknownIdea), authorityLike, candidateCount, jsonTypes)
+}
+
+// freewillJSONTypeMetadata emits only schema field names, JSON type categories,
+// the bounded candidate array length, and a boolean sleep value. It never
+// includes any model-authored string, numeric value, or source content.
+func freewillJSONTypeMetadata(top map[string]json.RawMessage) (string, string) {
+	lookup := func(fields map[string]json.RawMessage, wanted string) (json.RawMessage, bool) {
+		keys := make([]string, 0, len(fields))
+		for key := range fields {
+			if strings.EqualFold(key, wanted) {
+				keys = append(keys, key)
+			}
+		}
+		if len(keys) == 0 {
+			return nil, false
+		}
+		sort.Strings(keys)
+		return fields[keys[0]], true
+	}
+	typeName := func(raw json.RawMessage, includeBoolValue bool) string {
+		trimmed := bytes.TrimSpace(raw)
+		switch {
+		case len(trimmed) == 0:
+			return "invalid"
+		case bytes.Equal(trimmed, []byte("null")):
+			return "null"
+		case bytes.Equal(trimmed, []byte("true")):
+			if includeBoolValue {
+				return "boolean_true"
+			}
+			return "boolean"
+		case bytes.Equal(trimmed, []byte("false")):
+			if includeBoolValue {
+				return "boolean_false"
+			}
+			return "boolean"
+		case trimmed[0] == '"':
+			return "string"
+		case trimmed[0] == '{':
+			return "object"
+		case trimmed[0] == '[':
+			var values []json.RawMessage
+			if json.Unmarshal(trimmed, &values) != nil {
+				return "invalid"
+			}
+			if len(values) == 0 {
+				return "array_empty"
+			}
+			categories := make(map[string]struct{})
+			for _, value := range values {
+				categories[freewillJSONValueType(value, false)] = struct{}{}
+				if len(categories) > 1 {
+					return "array_mixed"
+				}
+			}
+			for category := range categories {
+				return "array_of_" + category
+			}
+			return "array_empty"
+		default:
+			if _, err := strconv.ParseInt(string(trimmed), 10, 64); err == nil {
+				return "integer"
+			}
+			if json.Valid(trimmed) {
+				return "number"
+			}
+			return "invalid"
+		}
+	}
+
+	var candidateCount = "unknown"
+	var candidateRaw json.RawMessage
+	if raw, ok := lookup(top, "candidates"); ok {
+		candidateRaw = raw
+	} else if raw, ok := lookup(top, "ideas"); ok {
+		candidateRaw = raw
+	}
+	if len(candidateRaw) > 0 {
+		var candidates []json.RawMessage
+		if json.Unmarshal(candidateRaw, &candidates) == nil && candidates != nil {
+			candidateCount = strconv.Itoa(len(candidates))
+		}
+	}
+
+	var types []string
+	for _, field := range []string{"candidates", "ideas", "sleep", "recommendation"} {
+		if raw, ok := lookup(top, field); ok {
+			types = append(types, "top_"+field+":"+typeName(raw, field == "sleep"))
+		}
+	}
+	if len(candidateRaw) > 0 {
+		var candidates []json.RawMessage
+		if json.Unmarshal(candidateRaw, &candidates) == nil {
+			fields := []string{"idea", "score", "factors", "rationale", "basis_refs", "uncertainty", "project_action_id"}
+			for index, candidate := range candidates {
+				if index >= 3 {
+					break
+				}
+				var object map[string]json.RawMessage
+				if json.Unmarshal(candidate, &object) != nil || object == nil {
+					types = append(types, fmt.Sprintf("candidate%d:%s", index, typeName(candidate, false)))
+					continue
+				}
+				for _, field := range fields {
+					if raw, ok := lookup(object, field); ok {
+						types = append(types, fmt.Sprintf("candidate%d_%s:%s", index, field, typeName(raw, false)))
+					}
+				}
+			}
+		}
+	}
+	if len(types) == 0 {
+		return candidateCount, "unavailable"
+	}
+	return candidateCount, strings.Join(types, ",")
+}
+
+func freewillJSONValueType(raw json.RawMessage, includeBoolValue bool) string {
+	trimmed := bytes.TrimSpace(raw)
+	switch {
+	case len(trimmed) == 0:
+		return "invalid"
+	case bytes.Equal(trimmed, []byte("null")):
+		return "null"
+	case bytes.Equal(trimmed, []byte("true")):
+		if includeBoolValue {
+			return "boolean_true"
+		}
+		return "boolean"
+	case bytes.Equal(trimmed, []byte("false")):
+		if includeBoolValue {
+			return "boolean_false"
+		}
+		return "boolean"
+	case trimmed[0] == '"':
+		return "string"
+	case trimmed[0] == '{':
+		return "object"
+	case trimmed[0] == '[':
+		return "array"
+	default:
+		if _, err := strconv.ParseInt(string(trimmed), 10, 64); err == nil {
+			return "integer"
+		}
+		if json.Valid(trimmed) {
+			return "number"
+		}
+		return "invalid"
+	}
 }
 
 func freewillIdeaMarkerCount(content string) int {
