@@ -634,45 +634,42 @@ func freewillSelectionRecoveryFeedback(code string, snapshots ...freewill.Projec
 }
 
 func freewillFlashSelectionRecoveryFeedback(code string, snapshot freewill.ProjectContextSnapshot) string {
+	lineContract := "Return exactly three blocks, each with IDEA, integer SCORE (0-100), nonempty FACTORS from scope_fit, feasibility, impact, novelty, readiness, optional ACTION_ID on at most one candidate, exact supplied BASIS_REFS, concise UNCERTAINTY, and specific RATIONALE; one field per line. No JSON, fences, preamble, extra fields, or tools. Return exactly NONE if no safe supported idea fits."
 	switch code {
-	case "invalid_scored_ideas_json_size_or_encoding", "invalid_scored_ideas_json_duplicate_key", "invalid_scored_ideas_json_trailing_content", "invalid_scored_ideas_json_syntax", "invalid_scored_ideas_json_wrong_shape":
-		return "Return one JSON object matching the supplied schema with exactly three candidates, or an empty candidates array and sleep=true. Each candidate needs idea, integer score from 0 to 100, nonempty factors array, rationale, basis_refs, uncertainty, and optional project_action_id. No aliases, prose, fences, or extra keys."
 	case "invalid_scored_ideas_count":
-		return "Return one JSON object matching the supplied schema with exactly three candidates, or an empty candidates array and sleep=true. Do not return one or two candidates."
+		return lineContract + " Do not return one or two candidates."
 	case "invalid_scored_ideas_size":
-		return "Return one compact JSON object matching the supplied schema with exactly three candidates, or an empty candidates array and sleep=true. Keep each field concise and omit extra keys or prose."
+		return lineContract + " Keep each field concise and within the host's size limits."
 	case "invalid_scored_ideas_idea_shape":
-		return "Return JSON matching the supplied schema. Keep each candidate idea concise (160 characters maximum) and plain text, without paths, URLs, brackets, backslashes, or traversal markers."
+		return lineContract + " Keep each IDEA concise (160 characters maximum) and plain text, without paths, URLs, brackets, backslashes, or traversal markers."
 	case "invalid_scored_ideas_duplicate":
-		return "Return JSON matching the supplied schema with exactly three candidates whose idea strings are distinct. Preserve all required fields."
+		return lineContract + " Ensure all three IDEA values are distinct."
 	case "invalid_scored_ideas_structure":
-		return "Return one JSON object matching the supplied schema. Include the required candidates array and sleep boolean; each candidate must use the declared field names and JSON value types. Do not add prose or extra keys."
+		return lineContract
 	case "invalid_scored_ideas_unsafe":
-		return "Return JSON matching the supplied schema with three bounded decision-only ideas or the empty-candidate sleep form. Do not include paths, authority, approval, tools, network, secrets, or execution requests."
+		return lineContract + " Keep the ideas decision-only; do not include paths, authority, approval, network, secrets, or execution requests."
 	case "idea_tool_request":
-		return "Return only JSON matching the supplied schema. This selector has no tools; provide three bounded decision-only candidates or the empty-candidate sleep form."
-	case "invalid_scored_ideas_json_unknown_field":
-		return "Return JSON matching the supplied schema: exactly three candidates or an empty list with sleep=true. Use only idea, score, factors, rationale, basis_refs, uncertainty, and project_action_id. No aliases or extra fields."
+		return lineContract + " This selector has no tools."
 	case "invalid_scored_ideas_factors":
-		return "Return one JSON object matching the supplied schema. Each of exactly three candidates needs a nonempty factors array using only scope_fit, feasibility, impact, novelty, or readiness. Do not add ratings or annotations."
+		return lineContract + " FACTORS must contain one or more unique bare labels, with no ratings or annotations."
 	case "invalid_scored_ideas_score":
-		return "Return JSON matching the supplied schema. Each of exactly three candidates needs score as an integer from 0 to 100, plus the required idea, factors, rationale, basis_refs, and uncertainty fields."
+		return lineContract + " Each SCORE must be an integer from 0 to 100."
 	case "invalid_scored_ideas_rationale":
-		return "Return JSON matching the supplied schema. Each of exactly three candidates needs a specific rationale of at least six words; preserve the other required fields."
+		return lineContract + " Each RATIONALE must be specific and contain at least six words."
 	case "invalid_project_basis":
 		if sourceID := freewillSelectionCorrectionSourceID([]freewill.ProjectContextSnapshot{snapshot}); sourceID != "" {
-			return "Return JSON matching the supplied schema. Each candidate's basis_refs may contain only supplied source ID " + sourceID + "; include uncertainty and do not invent refs. Return the schema's sleep/no-op form if unsupported."
+			return lineContract + " Each BASIS_REFS field may contain only supplied source ID " + sourceID + "; do not invent refs."
 		}
-		return "Return JSON matching the supplied schema. Cite exact supplied project source IDs in basis_refs, include uncertainty, and do not invent refs. Return the schema's sleep/no-op form if unsupported."
+		return lineContract + " Cite exact supplied project source IDs in BASIS_REFS; do not invent refs."
 	case "invalid_project_action":
-		return "Return JSON matching the supplied schema. Set project_action_id only to an exact host-supplied action ID supported by the candidate's basis_refs; omit it when no supplied action applies. Do not invent action IDs."
+		return lineContract + " Use ACTION_ID only for an exact supplied action supported by BASIS_REFS; do not invent action IDs."
 	case "duplicate_project_action":
-		return "Return JSON matching the supplied schema. Do not assign the same host-supplied project_action_id to multiple candidates; omit unsupported action IDs."
+		return lineContract + " Do not reuse an ACTION_ID across candidates."
 	case "invalid_choice":
-		return "Retry the idea-selection stage: return JSON matching the supplied idea schema with exactly three candidates, or an empty candidates array and sleep=true. Preserve the required idea fields; do not return a choice object."
+		return lineContract + " Retry the idea-selection stage; do not return a choice object."
 	default:
 		if strings.HasPrefix(code, "invalid_scored_ideas_") {
-			return "Return one JSON object matching the supplied schema with exactly three candidates, or an empty candidates array and sleep=true. Use the declared field names and types only; no text blocks, aliases, or extra prose."
+			return lineContract
 		}
 		return freewillSelectionRecoveryFeedback(code, snapshot)
 	}
