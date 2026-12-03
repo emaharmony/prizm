@@ -43,6 +43,15 @@ type Limits struct {
 	// reviewer admits normally against the full token ceiling. Zero =
 	// disabled (legacy).
 	ReviewerReserveTokens int64
+	// ReviewerEstimateInput (D9b) overrides the session-mean input estimator
+	// for "reviewer" admissions: the compact reviewer package is a small,
+	// stable shape (~2-2.5K) while the estimator compounds with each tool
+	// turn, so a mean-based projection can refuse the reviewer at exactly
+	// the moment its reserved tail was protected. When > 0, reviewer
+	// admission projects in + in-flight + this fixed estimate instead, and
+	// refuses with stop reviewer_estimate_exceeded when even that does not
+	// fit. Zero = legacy estimator for the reviewer.
+	ReviewerEstimateInput int64
 }
 
 // DefaultHeadroomInputPct is used when HeadroomInputPct is zero.
@@ -166,20 +175,41 @@ func (s *Supervisor) ReserveRole(role string) error {
 			}
 		}
 	}
-	inFlightIn := s.inFlightInputEstimateLocked() + s.newCallInputEstimateLocked()
+	inFlightIn := s.inFlightInputEstimateLocked()
 	// D8: reviewer TOKEN tail reserve. A non-reviewer role whose admission
 	// would consume into the reviewer's reserved input tail is refused
 	// role-locally BEFORE the global projection stop poisons the ledger (the
 	// reviewer must stay able to enter; nothing is billed on refusal).
 	if s.limits.ReviewerReserveTokens > 0 && role != "" && role != "reviewer" &&
 		s.limits.MaxInputTokens >= 0 {
-		admittedAfter := s.in + inFlightIn
+		admittedAfter := s.in + inFlightIn + s.newCallInputEstimateLocked()
 		if s.limits.MaxInputTokens-admittedAfter < s.limits.ReviewerReserveTokens {
 			s.lastRoleRefusal = "reviewer_token_reserve_needed"
 			return ErrReviewerReserveNeeded
 		}
 	}
-	if s.limits.MaxInputTokens >= 0 && s.in+inFlightIn >= s.limits.MaxInputTokens {
+	// D9b: reviewer admissions project with the compact-package estimate
+	// instead of the compounding session mean. Even if that estimate does
+	// not fit, the refusal is a named terminal stop (the reviewer is the
+	// last role; nothing after it could spend the tail) — never the silent
+	// mean-based poison.
+	if role == "reviewer" && s.limits.ReviewerEstimateInput > 0 {
+		projected := s.in + inFlightIn + s.limits.ReviewerEstimateInput
+		if s.limits.MaxInputTokens >= 0 && projected >= s.limits.MaxInputTokens {
+			s.stopped = true
+			s.stopAt = time.Now()
+			s.stopWhy = "reviewer_estimate_exceeded"
+			return ErrBudgetExhausted
+		}
+		s.attempts++
+		s.reserved++
+		s.nextID++
+		s.roleAttempts[role]++
+		s.res[s.nextID] = &reservation{id: s.nextID, role: role}
+		return nil
+	}
+	meanEstimate := s.newCallInputEstimateLocked()
+	if s.limits.MaxInputTokens >= 0 && s.in+inFlightIn+meanEstimate >= s.limits.MaxInputTokens {
 		s.stopped = true
 		s.stopAt = time.Now()
 		s.stopWhy = "max_input_tokens_projection"
@@ -381,6 +411,15 @@ type State struct {
 	StartedAt  time.Time `json:"started_at"`
 	// RoleAttempts: per-role invocation counters (D7). Absent = legacy state.
 	RoleAttempts map[string]int `json:"role_attempts,omitempty"`
+}
+
+// LastRoleRefusal exposes the most recent role-local refusal reason
+// ("reviewer_token_reserve_needed", "reviewer_reserve_needed",
+// "role_attempt_ceiling:<role>") for the gate surface: D9a routes on it.
+func (s *Supervisor) LastRoleRefusal() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastRoleRefusal
 }
 
 // SnapshotState returns the durable ledger state (stopped/reserved excluded:

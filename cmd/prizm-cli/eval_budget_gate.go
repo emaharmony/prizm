@@ -41,13 +41,15 @@ func openEvalBudgetGate() *budgetsup.Session {
 	}
 	if raw := os.Getenv(evalBudgetEnvLimits); raw != "" {
 		var parsed struct {
-			MaxAttempts        int            `json:"max_attempts"`
-			MaxInputTokens     int64          `json:"max_input_tokens"`
-			MaxOutputTokens    int64          `json:"max_output_tokens"`
-			WallMinutes        int            `json:"wall_minutes"`
-			HeadroomInputPct   int            `json:"headroom_input_pct"`
-			RoleAttemptBudgets map[string]int `json:"role_attempt_budgets"`
-			ReviewerReserve    int            `json:"reviewer_reserve"`
+			MaxAttempts           int            `json:"max_attempts"`
+			MaxInputTokens        int64          `json:"max_input_tokens"`
+			MaxOutputTokens       int64          `json:"max_output_tokens"`
+			WallMinutes           int            `json:"wall_minutes"`
+			HeadroomInputPct      int            `json:"headroom_input_pct"`
+			RoleAttemptBudgets    map[string]int `json:"role_attempt_budgets"`
+			ReviewerReserve       int            `json:"reviewer_reserve"`
+			ReviewerReserveTokens int64          `json:"reviewer_reserve_tokens"`
+			ReviewerEstimateInput int64          `json:"reviewer_estimate_input"`
 		}
 		if data, err := os.ReadFile(raw); err == nil {
 			if jerr := json.Unmarshal(data, &parsed); jerr == nil {
@@ -59,6 +61,8 @@ func openEvalBudgetGate() *budgetsup.Session {
 					limits.RoleAttemptBudgets = parsed.RoleAttemptBudgets
 				}
 				limits.ReviewerReserve = parsed.ReviewerReserve
+				limits.ReviewerReserveTokens = parsed.ReviewerReserveTokens
+				limits.ReviewerEstimateInput = parsed.ReviewerEstimateInput
 				if parsed.WallMinutes > 0 {
 					limits.WallClock = time.Duration(parsed.WallMinutes) * time.Minute
 				}
@@ -150,6 +154,16 @@ func (g gateAdapter) FinalizationAdmitted(finalInputTokens, finalOutputTokens in
 func (g gateAdapter) RefusalReason() string {
 	_, _, _, _, _, _, why := g.s.Supervisor().Snapshot()
 	return why
+}
+
+// ReviewerTailPending (D9a): reports whether the most recent role-local
+// refusal was a reviewer-tail protection that left the ledger open —
+// i.e. the non-reviewer was stopped so the reviewer could keep its
+// allowance. The gated backend turns this into a distinguishable routing
+// refusal instead of a blanket budget_exhausted.
+func (g gateAdapter) ReviewerTailPending() bool {
+	return g.s.Supervisor().LastRoleRefusal() == "reviewer_token_reserve_needed" ||
+		g.s.Supervisor().LastRoleRefusal() == "reviewer_reserve_needed"
 }
 
 // sync0 is a tiny once-flag for exactly-once reconciliation.

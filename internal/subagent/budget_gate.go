@@ -73,6 +73,20 @@ func (g GatedBackend) Bind(runtime AgentRuntime) (LLMFunc, Parser, ToolExec, err
 			release, cancel, rerr = g.Gate.Reserve("llm_turn")
 		}
 		if rerr != nil {
+			// D9a: a reviewer-tail refusal is a routing signal, not a dead
+			// budget — the ledger was left open so the reviewer could spend
+			// its protected allowance. Surface a distinguishable code; the
+			// multiagent runtime routes tester → reviewer on it.
+			if role != "reviewer" {
+				if tailRouter, ok := g.Gate.(interface {
+					ReviewerTailPending() bool
+				}); ok && tailRouter.ReviewerTailPending() {
+					return Turn{}, &SafeFailureError{
+						Code:     "reviewer_tail_route",
+						DiagRule: "reviewer_tail_reserve",
+					}
+				}
+			}
 			return Turn{}, &SafeFailureError{Code: "budget_exhausted"}
 		}
 		sink.release = release
