@@ -182,7 +182,9 @@ Be thorough, proactive, and fast. START WITH A TOOL CALL, not prose.`,
 	},
 	"workflow_health_check": {
 		Prompt:    ``, // unused: direct action, no LLM
-		ChannelID: "1526378127528427602", // sys-manager: pings Lumi on workflow bugs/issues
+		// Fallback ping target; override per-deployment via the job payload:
+		//   payload: { action: workflow_health_check, channel: "<discord-id>" }
+		ChannelID: "1526378127528427602",
 		MaxTokens: 0,
 		SkipLLM:   true, // deterministic log/state audit, zero tokens
 	},
@@ -572,6 +574,14 @@ func (wh *WakeHandler) handleScheduledEvent(msg *nats.Msg) {
 		}
 	}
 
+	// Config-first ping destination. See resolveWakeChannel for precedence.
+	actionDef.ChannelID = resolveWakeChannel(wh.cfg, action, actionDef.ChannelID, payload)
+	if actionDef.ChannelID != "" {
+		if ch, _ := payload["channel"].(string); ch != "" {
+			log.Printf("[WAKE] action %q ping channel overridden by payload: %s", action, ch)
+		}
+	}
+
 	// Handle direct-execution actions (no LLM needed)
 	if actionDef.SkipLLM {
 		wh.handleDirectAction(action, actionDef, firedAt)
@@ -903,6 +913,23 @@ You can create branches, commit changes, push to remote, and open PRs. You are n
 	log.Printf("[WAKE] completed action %q (tokens: prompt=%d, completion=%d)", action, promptTokens, completionTokens)
 }
 
+
+// resolveWakeChannel determines the ping destination for a wake action.
+// Precedence (highest wins):
+//  1. `channel` key in the scheduler job payload (per-invocation)
+//  2. prizm.wake_actions.<action>.channel in config (per-deployment)
+//  3. the wakeAction code default (legacy fallback)
+func resolveWakeChannel(cfg *orchestrator.Config, action, fallback string, payload map[string]any) string {
+	if ch, _ := payload["channel"].(string); ch != "" {
+		return ch
+	}
+	if cfg != nil && cfg.Prizm.WakeActions != nil {
+		if wc, ok := cfg.Prizm.WakeActions[action]; ok && wc.Channel != "" {
+			return wc.Channel
+		}
+	}
+	return fallback
+}
 // handleDirectAction processes actions that don't need LLM inference.
 // Currently only supports check_prs, which runs gh pr list directly.
 func (wh *WakeHandler) handleDirectAction(action string, actionDef wakeAction, firedAt string) {

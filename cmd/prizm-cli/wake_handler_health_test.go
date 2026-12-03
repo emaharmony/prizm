@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+
+	"github.com/emaharmony/prizm/internal/orchestrator"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -125,5 +127,30 @@ func TestWorkflowHealthCheck_ReportFormat(t *testing.T) {
 	// Silence path: empty findings render as empty string via caller.
 	if workflowHealthCheckOutput([]healthFinding{}) != "" {
 		t.Fatal("empty findings must produce empty output (stay silent)")
+	}
+}
+
+func TestWakeActionChannelPrecedence(t *testing.T) {
+	// Payload beats config beats code default.
+	cfg := &orchestrator.Config{Prizm: orchestrator.PrizmConfig{
+		WakeActions: map[string]orchestrator.WakeActionConfig{
+			"workflow_health_check": {Channel: "222"},
+		},
+	}}
+	if got := resolveWakeChannel(cfg, "workflow_health_check", "333", map[string]any{"channel": "111"}); got != "111" {
+		t.Errorf("payload should win: got %q", got)
+	}
+	if got := resolveWakeChannel(cfg, "workflow_health_check", "333", map[string]any{}); got != "222" {
+		t.Errorf("config should beat fallback: got %q", got)
+	}
+	if got := resolveWakeChannel(cfg, "other_action", "333", map[string]any{}); got != "333" {
+		t.Errorf("unconfigured action falls back: got %q", got)
+	}
+	if got := resolveWakeChannel(nil, "workflow_health_check", "333", map[string]any{}); got != "333" {
+		t.Errorf("nil config falls back: got %q", got)
+	}
+	// Empty payload channel must NOT zero out the fallback.
+	if got := resolveWakeChannel(nil, "workflow_health_check", "333", map[string]any{"channel": ""}); got != "333" {
+		t.Errorf("empty payload channel means no override: got %q", got)
 	}
 }

@@ -273,6 +273,20 @@ type PrizmConfig struct {
 	// "full" (default) = all context files loaded into system prompt.
 	// "open_book" = only file summaries/index loaded; model uses read_file on demand.
 	ContextMode string `yaml:"context_mode"`
+
+	// WakeActions overrides wake-handler action settings by action key
+	// (e.g. workflow_health_check, check_prs, pr_comment_watch). Currently
+	// supported per action:
+	//   channel: "<discord-channel-id>"  — ping destination override
+	// knownActions code defaults are fallbacks only; everything user-facing
+	// should be configurable here or in the job payload.
+	WakeActions map[string]WakeActionConfig `yaml:"wake_actions"`
+}
+
+// WakeActionConfig carries per-action overrides for the wake handler.
+type WakeActionConfig struct {
+	// Channel is the Discord channel pings/results are sent to.
+	Channel string `yaml:"channel"`
 }
 
 // APIServerConfig configures HTTP API authentication and CORS.
