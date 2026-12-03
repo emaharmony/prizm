@@ -1,0 +1,16 @@
+{
+  "max_attempts": 8,
+  "max_input_tokens": 20000,
+  "max_output_tokens": 3000,
+  "wall_minutes": 20,
+  "headroom_input_pct": 25,
+  "role_attempt_budgets": {
+    "planner": 2,
+    "developer": 3,
+    "tester": 4,
+    "reviewer": 2
+  },
+  "reviewer_reserve": 2,
+  "reviewer_reserve_tokens": 2000,
+  "reviewer_estimate_input": 2500
+}
