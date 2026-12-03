@@ -17,11 +17,41 @@ import (
 
 // Limits are the hard ceilings for one supervised evaluation session.
 type Limits struct {
-	MaxAttempts      int           // provider attempts (reserved calls + in-flight)
+	MaxAttempts      int           // provider invocations (reserved calls + in-flight) — GLOBAL, invocation semantics
 	MaxInputTokens   int64         // cumulative observed input tokens
 	MaxOutputTokens  int64         // cumulative observed output tokens
 	WallClock        time.Duration // session deadline for NEW admissions
 	HeadroomInputPct int           // conservative in-flight estimate headroom (default 25)
+	// RoleAttemptBudgets bound provider invocations PER ROLE (keyed by the
+	// runtime role name, e.g. "planner"/"developer"/"tester"/"reviewer").
+	// Independent of MaxAttempts: a role hitting its own bound refuses that
+	// role only (stop reason role_attempt_ceiling:<role>), leaving the global
+	// invocation allowance for other phases. Absent/zero = unbounded (legacy
+	// behavior). This is the D7 split: role attempts ≠ tool-loop turns ≠
+	// invocations; the GLOBAL ceiling stays invocation-shaped.
+	RoleAttemptBudgets map[string]int
+	// ReviewerReserve reserves the last N global invocations for the
+	// "reviewer" role: when remaining global allowance <= reserve and the
+	// requesting role is NOT the reviewer, admission is refused with
+	// reviewer_reserve_needed. The reviewer itself admits normally against
+	// global + its own RoleAttemptBudgets entry. Zero = disabled (legacy).
+	ReviewerReserve int
+	// ReviewerReserveTokens reserves a cumulative input-token tail for the
+	// "reviewer" role (D8): a non-reviewer role whose admission would leave
+	// less than the reserve is refused with reviewer_token_reserve_needed
+	// (role-local refusal; the ledger stays open for the reviewer). The
+	// reviewer admits normally against the full token ceiling. Zero =
+	// disabled (legacy).
+	ReviewerReserveTokens int64
+	// ReviewerEstimateInput (D9b) overrides the session-mean input estimator
+	// for "reviewer" admissions: the compact reviewer package is a small,
+	// stable shape (~2-2.5K) while the estimator compounds with each tool
+	// turn, so a mean-based projection can refuse the reviewer at exactly
+	// the moment its reserved tail was protected. When > 0, reviewer
+	// admission projects in + in-flight + this fixed estimate instead, and
+	// refuses with stop reviewer_estimate_exceeded when even that does not
+	// fit. Zero = legacy estimator for the reviewer.
+	ReviewerEstimateInput int64
 }
 
 // DefaultHeadroomInputPct is used when HeadroomInputPct is zero.
@@ -30,6 +60,14 @@ const DefaultHeadroomInputPct = 25
 // ErrBudgetExhausted is returned when admission is refused. Callers must stop
 // issuing new work; no partial reservations are created.
 var ErrBudgetExhausted = errors.New("budgetsup: budget exhausted, admission refused")
+
+// ErrRoleExhausted: the ROLE's own invocation bound is spent. The ledger
+// stays open for other roles (distinct from the global stop).
+var ErrRoleExhausted = errors.New("budgetsup: role attempt budget exhausted")
+
+// ErrReviewerReserveNeeded: admitting this non-reviewer role would consume
+// into the invocation tail reserved for the reviewer.
+var ErrReviewerReserveNeeded = errors.New("budgetsup: reviewer reserve needed")
 
 // Usage is one completed provider call's observed consumption. A call whose
 // usage could not be read must report Unknown=true instead of zero values.
@@ -48,6 +86,7 @@ type reservation struct {
 	in        int64
 	ot        int64
 	done      bool
+	role      string
 }
 
 // Supervisor gates admission against the configured Limits.
@@ -59,12 +98,17 @@ type Supervisor struct {
 	in       int64
 	ot       int64
 	unknownN int
-	started  time.Time
-	nextID   int
-	res      map[int]*reservation
-	stopped  bool
-	stopAt   time.Time
-	stopWhy  string
+	// roleAttempts counts provider invocations per role (D7 accounting).
+	roleAttempts map[string]int
+	// lastRoleRefusal records the most recent non-terminal role-level
+	// refusal for diagnostics (telemetry only; not a ledger stop).
+	lastRoleRefusal string
+	started         time.Time
+	nextID          int
+	res             map[int]*reservation
+	stopped         bool
+	stopAt          time.Time
+	stopWhy         string
 }
 
 // New starts a supervisor with the given limits; the wall clock starts now.
@@ -72,17 +116,27 @@ func New(l Limits) *Supervisor {
 	if l.HeadroomInputPct <= 0 {
 		l.HeadroomInputPct = DefaultHeadroomInputPct
 	}
-	return &Supervisor{limits: l, started: time.Now(), res: map[int]*reservation{}}
+	return &Supervisor{limits: l, started: time.Now(), res: map[int]*reservation{}, roleAttempts: map[string]int{}}
 }
 
 // elapsedReports lets tests inject the clock; production uses time.Now.
 var elapsedReports = func(s *Supervisor) time.Duration { return time.Since(s.started) }
 
-// Reserve admits one provider attempt, or refuses with ErrBudgetExhausted.
-// In-flight input consumption is estimated conservatively: every active
-// reservation adds its last observed input size (or the min-estimate floor)
-// plus headroom to the projected total before admission is decided.
+// Reserve admits one provider attempt with no role attribution (legacy
+// shape; per-role limits and the reviewer reserve are inert for it).
 func (s *Supervisor) Reserve() error {
+	return s.ReserveRole("")
+}
+
+// ReserveRole admits one provider invocation attributed to a role. The role
+// carries NO allowance conversion: the GLOBAL MaxAttempts stays an invocation
+// ceiling; RoleAttemptBudgets adds an independent per-role bound; the
+// reviewer reserve preserves the tail of the global allowance for the
+// reviewer role. Unknown/empty role = legacy path (no per-role accounting).
+//
+// Polling and approval operations without provider calls MUST NOT call this;
+// they consume nothing (only provider invocations are charged).
+func (s *Supervisor) ReserveRole(role string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
@@ -100,8 +154,62 @@ func (s *Supervisor) Reserve() error {
 		s.stopWhy = "max_attempts"
 		return ErrBudgetExhausted
 	}
-	inFlightIn := s.inFlightInputEstimateLocked() + s.newCallInputEstimateLocked()
-	if s.limits.MaxInputTokens >= 0 && s.in+inFlightIn >= s.limits.MaxInputTokens {
+	// Per-role invocation bound (independent; refuses this role only).
+	if role != "" {
+		if cap, ok := s.limits.RoleAttemptBudgets[role]; ok && cap > 0 {
+			if s.roleAttempts[role]+1 > cap {
+				// NOT a global stop: this role is done; other roles keep
+				// their own allowance. Record the reason for diagnostics
+				// without halting the ledger for everyone.
+				s.lastRoleRefusal = "role_attempt_ceiling:" + role
+				return ErrRoleExhausted
+			}
+		}
+		// Reviewer reserve: protect the last ReviewerReserve global
+		// invocations for the reviewer role.
+		if s.limits.ReviewerReserve > 0 && role != "" && role != "reviewer" && s.limits.MaxAttempts >= 0 {
+			remaining := s.limits.MaxAttempts - (s.attempts + 1)
+			if remaining < s.limits.ReviewerReserve {
+				s.lastRoleRefusal = "reviewer_reserve_needed"
+				return ErrReviewerReserveNeeded
+			}
+		}
+	}
+	inFlightIn := s.inFlightInputEstimateLocked()
+	// D8: reviewer TOKEN tail reserve. A non-reviewer role whose admission
+	// would consume into the reviewer's reserved input tail is refused
+	// role-locally BEFORE the global projection stop poisons the ledger (the
+	// reviewer must stay able to enter; nothing is billed on refusal).
+	if s.limits.ReviewerReserveTokens > 0 && role != "" && role != "reviewer" &&
+		s.limits.MaxInputTokens >= 0 {
+		admittedAfter := s.in + inFlightIn + s.newCallInputEstimateLocked()
+		if s.limits.MaxInputTokens-admittedAfter < s.limits.ReviewerReserveTokens {
+			s.lastRoleRefusal = "reviewer_token_reserve_needed"
+			return ErrReviewerReserveNeeded
+		}
+	}
+	// D9b: reviewer admissions project with the compact-package estimate
+	// instead of the compounding session mean. Even if that estimate does
+	// not fit, the refusal is a named terminal stop (the reviewer is the
+	// last role; nothing after it could spend the tail) — never the silent
+	// mean-based poison.
+	if role == "reviewer" && s.limits.ReviewerEstimateInput > 0 {
+		projected := s.in + inFlightIn + s.limits.ReviewerEstimateInput
+		if s.limits.MaxInputTokens >= 0 && projected >= s.limits.MaxInputTokens {
+			s.stopped = true
+			s.stopAt = time.Now()
+			s.stopWhy = "reviewer_estimate_exceeded"
+			return ErrBudgetExhausted
+		}
+		s.attempts++
+		s.reserved++
+		s.nextID++
+		s.roleAttempts[role]++
+		s.res[s.nextID] = &reservation{id: s.nextID, role: role}
+		return nil
+	}
+	meanEstimate := s.newCallInputEstimateLocked()
+	if s.limits.MaxInputTokens >= 0 && s.in+inFlightIn+meanEstimate >= s.limits.MaxInputTokens {
 		s.stopped = true
 		s.stopAt = time.Now()
 		s.stopWhy = "max_input_tokens_projection"
@@ -110,7 +218,10 @@ func (s *Supervisor) Reserve() error {
 	s.attempts++
 	s.reserved++
 	s.nextID++
-	s.res[s.nextID] = &reservation{id: s.nextID}
+	if role != "" {
+		s.roleAttempts[role]++
+	}
+	s.res[s.nextID] = &reservation{id: s.nextID, role: role}
 	return nil
 }
 
@@ -298,6 +409,17 @@ type State struct {
 	Stopped    bool      `json:"stopped"`
 	StopReason string    `json:"stop_reason,omitempty"`
 	StartedAt  time.Time `json:"started_at"`
+	// RoleAttempts: per-role invocation counters (D7). Absent = legacy state.
+	RoleAttempts map[string]int `json:"role_attempts,omitempty"`
+}
+
+// LastRoleRefusal exposes the most recent role-local refusal reason
+// ("reviewer_token_reserve_needed", "reviewer_reserve_needed",
+// "role_attempt_ceiling:<role>") for the gate surface: D9a routes on it.
+func (s *Supervisor) LastRoleRefusal() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastRoleRefusal
 }
 
 // SnapshotState returns the durable ledger state (stopped/reserved excluded:
@@ -306,9 +428,14 @@ type State struct {
 func (s *Supervisor) SnapshotState() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ra := make(map[string]int, len(s.roleAttempts))
+	for k, v := range s.roleAttempts {
+		ra[k] = v
+	}
 	return State{
 		Attempts: s.attempts, In: s.in, Out: s.ot, Unknown: s.unknownN,
 		Stopped: s.stopped, StopReason: s.stopWhy, StartedAt: s.started,
+		RoleAttempts: ra,
 	}
 }
 
@@ -330,6 +457,14 @@ func (s *Supervisor) Restore(prev State) {
 	if prev.Unknown > s.unknownN {
 		s.unknownN = prev.Unknown
 	}
+	for role, n := range prev.RoleAttempts {
+		if n > s.roleAttempts[role] {
+			if s.roleAttempts == nil {
+				s.roleAttempts = map[string]int{}
+			}
+			s.roleAttempts[role] = n
+		}
+	}
 	if !prev.StartedAt.IsZero() && prev.StartedAt.Before(s.started) {
 		s.started = prev.StartedAt
 	}
@@ -344,6 +479,17 @@ func (s *Supervisor) Restore(prev State) {
 // ReserveWithID is Reserve returning the reservation identity.
 func (s *Supervisor) ReserveWithID() (int, error) {
 	if err := s.Reserve(); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nextID, nil
+}
+
+// ReserveWithIDRole admits one role-attributed invocation and returns its
+// reservation identity (identity is required for exactly-once Complete/Cancel).
+func (s *Supervisor) ReserveWithIDRole(role string) (int, error) {
+	if err := s.ReserveRole(role); err != nil {
 		return 0, err
 	}
 	s.mu.Lock()

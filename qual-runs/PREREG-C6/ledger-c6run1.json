@@ -1,0 +1,31 @@
+{
+  "limits": {
+    "MaxAttempts": 8,
+    "MaxInputTokens": 14000,
+    "MaxOutputTokens": 3000,
+    "WallClock": 1200000000000,
+    "HeadroomInputPct": 25,
+    "RoleAttemptBudgets": {
+      "developer": 3,
+      "planner": 2,
+      "reviewer": 2,
+      "tester": 4
+    },
+    "ReviewerReserve": 2
+  },
+  "state": {
+    "attempts": 5,
+    "input_tokens": 12538,
+    "output_tokens": 1150,
+    "unknown_usage_events": 0,
+    "stopped": true,
+    "stop_reason": "max_input_tokens_projection",
+    "started_at": "2026-12-02T06:55:41.223306-05:00",
+    "role_attempts": {
+      "developer": 3,
+      "planner": 1,
+      "tester": 1
+    }
+  },
+  "limits_fingerprint": "v1_00b82ef90a21bee877ce2243a196fde6_c6run1"
+}

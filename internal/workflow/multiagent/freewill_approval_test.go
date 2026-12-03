@@ -172,4 +172,3 @@ func assertFreewillApprovalEventsDoNotExecute(t *testing.T, store event.EventSto
 		}
 	}
 }
-

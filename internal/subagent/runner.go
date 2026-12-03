@@ -365,9 +365,10 @@ func (r *LoopRunner) Run(ctx context.Context, packet v2.TaskPacket, runtime Agen
 			// Usage unknown at failure: report explicit unknown (never zero).
 			r.emitTurnUsage(runtime, modelAttemptID, i+1, phase, turn, 0, err, false)
 			// Budget-gate refusals must survive as terminal budget_exhausted,
-			// not be reclassified as provider failures.
+			// not be reclassified as provider failures. The D9a routing
+			// refusal survives under its own code for runtime routing.
 			var gateRefusal *SafeFailureError
-			if errors.As(err, &gateRefusal) && gateRefusal.Code == "budget_exhausted" {
+			if errors.As(err, &gateRefusal) && (gateRefusal.Code == "budget_exhausted" || gateRefusal.Code == "reviewer_tail_route") {
 				return usage(RunResult{}), gateRefusal
 			}
 			failure := &SafeFailureError{Code: "provider_turn_failed"}

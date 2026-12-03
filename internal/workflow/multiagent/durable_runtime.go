@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emaharmony/prizm/internal/subagent"
+
 	prizmAdapter "github.com/emaharmony/prizm/internal/adapter"
 	"github.com/emaharmony/prizm/internal/event"
 	"github.com/emaharmony/prizm/internal/gitx"
@@ -1076,6 +1078,34 @@ func (r *DurableRuntime) executePreparedRole(
 	var approvalErr *ApprovalRequiredError
 	if errors.As(runErr, &approvalErr) {
 		return r.pauseForApproval(ctx, record, role, approvalErr)
+	}
+	// D9a: a reviewer-tail routing refusal on the tester is not a failure —
+	// the budget gate refused this role so the reviewer could keep its
+	// reserved tail. Convert to the graph-native tests_skipped outcome,
+	// which transitions tester -> reviewer. The reviewer then re-enters
+	// full admission control under the D9b compact-estimate projection.
+	var tailRoute *subagent.SafeFailureError
+	if role == RoleTester && errors.As(runErr, &tailRoute) && tailRoute.Code == "reviewer_tail_route" {
+		routed := RoleRunResult{
+			Outcome: OutcomeTestsSkipped,
+			// at least one local iteration was consumed before the refusal
+			TokenUsage:      result.TokenUsage,
+			LocalIterations: result.LocalIterations,
+			Metadata:        result.Metadata,
+		}
+		if routed.LocalIterations <= 0 {
+			routed.LocalIterations = 1
+		}
+		routed.OutgoingHandoff = &HandoffDraft{
+			Objective: record.State.CurrentTask.Description,
+			Reason:    "budget reviewer_tail_reserve: tester stopped so the reviewer keeps its reserved tail (ledger-open role refusal)",
+			Notes:     "D9a route: tail-refused tester transitions to reviewer; tests not executed.",
+		}
+		// Non-terminal informational signal (schema: budget/used/limit only;
+		// it never affects pass/fail/routing decisions).
+		r.supervisor.emitBudgetWarning(record.State, "reviewer_tail_reserve", role, 2, 2)
+		result = routed
+		runErr = nil
 	}
 	if runErr != nil {
 		if record.Retry != nil && record.Retry.MutationPossible {

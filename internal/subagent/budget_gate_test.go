@@ -10,6 +10,8 @@ import (
 )
 
 type fakeGate struct {
+	roles map[string]int
+
 	mu          sync.Mutex
 	admitted    int
 	refused     bool
@@ -39,6 +41,18 @@ func (f *fakeGate) Reserve(reason string) (func(Turn), func(), error) {
 		f.cancelled++
 	}
 	return release, cancel, nil
+}
+
+func (f *fakeGate) ReserveForRole(role string, reason string) (func(Turn), func(), error) {
+	if role != "" {
+		f.mu.Lock()
+		if f.roles == nil {
+			f.roles = map[string]int{}
+		}
+		f.roles[role]++
+		f.mu.Unlock()
+	}
+	return f.Reserve(reason)
 }
 
 func (f *fakeGate) RefusalReason() string { return "max_attempts" }

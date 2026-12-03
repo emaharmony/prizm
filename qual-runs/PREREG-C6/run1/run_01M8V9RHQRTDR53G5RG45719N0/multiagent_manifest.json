@@ -1,0 +1,220 @@
+{
+  "schema_version": 2,
+  "run_id": "run_01M8V9RHQRTDR53G5RG45719N0",
+  "workflow_id": "multi-agent-software-task",
+  "input": {
+    "objective": "Fix Slugify in slug.go so that consecutive spaces collapse to a single dash (slug_test.go TestSlugifyCollapsesSpaces currently fails: Slugify(\"a  b\") returns \"a--b\", want \"a-b\"). Keep the existing public API. Do not modify slug_test.go.\n\nPRE-AUTHORED IMPLEMENTATION PLAN (validate and emit exactly this):\n1. In Slugify, replace the unconditional separator write with one that emits '-' only when the builder is non-empty AND does not already end with '-'.\n\nACCEPTANCE CRITERIA (copy into plan):\n- go test . passes in the workspace\n- Slugify(\"a  b\") == \"a-b\"\n- Slugify(\"Hello World\") == \"hello-world\"",
+    "workspace": "/tmp/prizm-c6run1/qualrepo",
+    "constraints": [
+      "PLANNER: The implementation plan is pre-authored above. Validate it is sound and emit plan_ready with exactly that plan plus the acceptance criteria. Do not explore the repository.",
+      "DEVELOPER: The native-edit lane is enabled. Apply your change by emitting apply_patch_proposal with the structured edit intent: input EXACTLY {\"path\": \"slug.go\", \"edits\": [{\"find\": \"\u003cexact current text\u003e\", \"replace\": \"\u003cnew text\u003e\"}]}. Do NOT author a unified diff. Read slug.go first to obtain the exact current text.",
+      "REVIEWER: The canonical patch under review and the validation results are already included in your context. Do not re-read source files; base your review on the provided proposal, artifacts and validation outcomes.",
+      "Do not modify slug_test.go",
+      "Keep function signature Slugify(title string) string",
+      "Work only inside the isolated workspace provided"
+    ],
+    "acceptance_criteria": [
+      "go test . passes in the workspace",
+      "Slugify(\"a  b\") == \"a-b\"",
+      "Slugify(\"Hello World\") == \"hello-world\""
+    ],
+    "budgets": {}
+  },
+  "definition": {
+    "id": "multi-agent-software-task",
+    "version": 1,
+    "roles": [
+      {
+        "role": "planner",
+        "agent_ref": "planner",
+        "allowed_tools": [
+          "list_dir",
+          "read_file",
+          "read_project",
+          "search_files",
+          "project_overview",
+          "git_status",
+          "git_log",
+          "git_diff"
+        ],
+        "capabilities": [
+          "plan"
+        ],
+        "max_local_iterations": -1,
+        "token_budget": -1,
+        "time_budget": -1,
+        "retry": {
+          "MaxRetries": 10,
+          "BaseDelay": 1000000000,
+          "MaxDelay": 30000000000,
+          "Jitter": 500000000
+        },
+        "approval": {
+          "required": false
+        }
+      },
+      {
+        "role": "developer",
+        "agent_ref": "developer",
+        "allowed_tools": [
+          "list_dir",
+          "read_file",
+          "read_project",
+          "search_files",
+          "project_overview",
+          "git_status",
+          "git_log",
+          "git_diff",
+          "write_file_dry_run",
+          "apply_patch_proposal"
+        ],
+        "capabilities": [
+          "code"
+        ],
+        "max_local_iterations": -1,
+        "token_budget": -1,
+        "time_budget": -1,
+        "retry": {
+          "MaxRetries": 10,
+          "BaseDelay": 1000000000,
+          "MaxDelay": 30000000000,
+          "Jitter": 500000000
+        },
+        "approval": {
+          "required": false
+        }
+      },
+      {
+        "role": "tester",
+        "agent_ref": "tester",
+        "allowed_tools": [
+          "list_dir",
+          "read_file",
+          "read_project",
+          "search_files",
+          "project_overview",
+          "git_status",
+          "git_log",
+          "git_diff"
+        ],
+        "capabilities": [
+          "test"
+        ],
+        "max_local_iterations": -1,
+        "token_budget": -1,
+        "time_budget": -1,
+        "retry": {
+          "MaxRetries": 10,
+          "BaseDelay": 1000000000,
+          "MaxDelay": 30000000000,
+          "Jitter": 500000000
+        },
+        "approval": {
+          "required": false
+        },
+        "validation_profiles": [
+          "go_test_all"
+        ]
+      },
+      {
+        "role": "reviewer",
+        "agent_ref": "reviewer",
+        "allowed_tools": [
+          "list_dir",
+          "read_file",
+          "read_project",
+          "search_files",
+          "project_overview",
+          "git_status",
+          "git_log",
+          "git_diff"
+        ],
+        "capabilities": [
+          "review"
+        ],
+        "max_local_iterations": -1,
+        "token_budget": -1,
+        "time_budget": -1,
+        "retry": {
+          "MaxRetries": 10,
+          "BaseDelay": 1000000000,
+          "MaxDelay": 30000000000,
+          "Jitter": 500000000
+        },
+        "approval": {
+          "required": false
+        }
+      }
+    ],
+    "transitions": [
+      {
+        "from": "planner",
+        "outcome": "plan_ready",
+        "to": "developer"
+      },
+      {
+        "from": "developer",
+        "outcome": "implementation_ready",
+        "to": "tester"
+      },
+      {
+        "from": "tester",
+        "outcome": "tests_passed",
+        "to": "reviewer"
+      },
+      {
+        "from": "tester",
+        "outcome": "tests_failed",
+        "to": "developer"
+      },
+      {
+        "from": "tester",
+        "outcome": "tests_skipped",
+        "to": "reviewer"
+      },
+      {
+        "from": "reviewer",
+        "outcome": "changes_requested",
+        "to": "developer"
+      },
+      {
+        "from": "reviewer",
+        "outcome": "review_approved",
+        "terminal": "completed"
+      },
+      {
+        "from": "developer",
+        "outcome": "terminal_failure",
+        "terminal": "failed"
+      },
+      {
+        "from": "planner",
+        "outcome": "cancelled",
+        "terminal": "cancelled"
+      }
+    ],
+    "budgets": {
+      "max_transitions": -1,
+      "max_visits_per_role": {
+        "developer": -1,
+        "planner": -1,
+        "reviewer": -1,
+        "tester": -1
+      },
+      "max_local_iterations": -1,
+      "max_retries": -1,
+      "max_tokens": -1,
+      "max_repeated_failures": -1,
+      "max_tester_to_developer_loops": -1,
+      "max_reviewer_to_developer_loops": -1,
+      "max_duration": -1
+    }
+  },
+  "workspace_id": "workspace_912ba9ccbacecbca0a2121dd",
+  "workspace_path": "/private/tmp/prizm-c6run1/qualrepo/.prizm/worktrees/run_01M8V9RHQRTDR53G5RG45719N0",
+  "source_workspace_path": "/private/tmp/prizm-c6run1/qualrepo",
+  "workspace_cleaned": true,
+  "validation_profile_fingerprints": {
+    "go_test_all": "632018ab1cf493c43c563b853e621873017ec6768e35f75a028e77a311f26471"
+  }
+}

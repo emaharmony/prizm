@@ -1,0 +1,12 @@
+diff --git a/slug.go b/slug.go
+--- a/slug.go
++++ b/slug.go
+@@ -11,7 +11,7 @@
+ 	for _, r := range title {
+ 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+ 			b.WriteRune(unicode.ToLower(r))
+-		} else {
++		} else if b.Len() > 0 && !strings.HasSuffix(b.String(), "-") {
+ 			b.WriteRune('-')
+ 		}
+ 	}
