@@ -1106,7 +1106,7 @@ func DefaultConfig() *Config {
 			StorePath:          "memory",
 			GateModel:          "nemotron-3-nano:4b",
 			ExtractModel:       "nemotron-3-nano:4b",
-			ModelFallbackChain: []string{"nemotron-3-nano:4b", "qwen3.5:4b"},
+			ModelFallbackChain: []string{"nemotron-3-nano:4b"}, // qwen3.5:4b retired from Ollama registry 12/3 (health check caught 404s)
 			OllamaURL:          "http://localhost:11434",
 			AutoCapture:        true,
 			MinImportance:      0.5,
