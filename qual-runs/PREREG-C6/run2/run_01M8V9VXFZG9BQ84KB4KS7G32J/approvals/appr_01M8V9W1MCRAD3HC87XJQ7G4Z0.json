@@ -1,0 +1,35 @@
+{
+  "proposal_id": "prop_01M8V9W1MC2ZPXF7CSZC1XPSYX",
+  "approval_id": "appr_01M8V9W1MCRAD3HC87XJQ7G4Z0",
+  "run_id": "run_01M8V9VXFZG9BQ84KB4KS7G32J",
+  "correlation_id": "run_01M8V9VXFZG9BQ84KB4KS7G32J:developer:1",
+  "status": "approved",
+  "requested_by": "developer",
+  "project": "multiagent",
+  "mutation_type": "apply_patch",
+  "target_path": "1 files",
+  "content": "diff --git a/slug.go b/slug.go\n--- a/slug.go\n+++ b/slug.go\n@@ -11,7 +11,7 @@\n \tfor _, r := range title {\n \t\tif unicode.IsLetter(r) || unicode.IsDigit(r) {\n \t\t\tb.WriteRune(unicode.ToLower(r))\n-\t\t} else {\n+\t\t} else if b.Len() \u003e 0 \u0026\u0026 !strings.HasSuffix(b.String(), \"-\") {\n \t\t\tb.WriteRune('-')\n \t\t}\n \t}\n",
+  "preview": "Atomic patch changing 1 files at f3b851f9df07f37cb70a72c9dea1eab7f55eb186",
+  "tool_name": "apply_patch_proposal",
+  "input": {
+    "base_sha": "f3b851f9df07f37cb70a72c9dea1eab7f55eb186",
+    "patch": "diff --git a/slug.go b/slug.go\n--- a/slug.go\n+++ b/slug.go\n@@ -11,7 +11,7 @@\n \tfor _, r := range title {\n \t\tif unicode.IsLetter(r) || unicode.IsDigit(r) {\n \t\t\tb.WriteRune(unicode.ToLower(r))\n-\t\t} else {\n+\t\t} else if b.Len() \u003e 0 \u0026\u0026 !strings.HasSuffix(b.String(), \"-\") {\n \t\t\tb.WriteRune('-')\n \t\t}\n \t}\n"
+  },
+  "patch_plan": {
+    "base_sha": "f3b851f9df07f37cb70a72c9dea1eab7f55eb186",
+    "base_tree": "e8a7792ebedcb51a95d49a09984fe9a7448bee84",
+    "planning_tree": "e8a7792ebedcb51a95d49a09984fe9a7448bee84",
+    "expected_tree": "fa0e915b979c9e5ed16641da6ae7688f45073be1",
+    "patch_sha256": "34873bdba01357d483b5ecb56fb426b03725f2ab064dc28ec3604618f6c0e61c",
+    "paths": [
+      "slug.go"
+    ]
+  },
+  "created_at": "2026-12-02T11:57:35.756242Z",
+  "approved_by": "lumi",
+  "approved_at": "2026-12-02T11:57:50.663151Z",
+  "policy": {
+    "decision": "requires_approval",
+    "reason": "apply_patch_proposal requires explicit approval to apply the atomic patch"
+  }
+}

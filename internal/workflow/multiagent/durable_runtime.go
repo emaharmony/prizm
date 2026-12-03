@@ -1097,10 +1097,13 @@ func (r *DurableRuntime) executePreparedRole(
 			routed.LocalIterations = 1
 		}
 		routed.OutgoingHandoff = &HandoffDraft{
-			Reason: "budget reviewer_tail_reserve: tester stopped so the reviewer keeps its reserved tail (ledger-open role refusal)",
-			Notes:  "D9a route: tail-refused tester transitions to reviewer; tests not executed.",
+			Objective: record.State.CurrentTask.Description,
+			Reason:    "budget reviewer_tail_reserve: tester stopped so the reviewer keeps its reserved tail (ledger-open role refusal)",
+			Notes:     "D9a route: tail-refused tester transitions to reviewer; tests not executed.",
 		}
-		r.supervisor.emitRun(event.EventMultiAgentBudgetWarning, record.State, "reviewer_tail_reserve: tester routed to reviewer (D9a)")
+		// Non-terminal informational signal (schema: budget/used/limit only;
+		// it never affects pass/fail/routing decisions).
+		r.supervisor.emitBudgetWarning(record.State, "reviewer_tail_reserve", role, 2, 2)
 		result = routed
 		runErr = nil
 	}
