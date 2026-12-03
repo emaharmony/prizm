@@ -8,6 +8,7 @@
 package ollama
 
 import (
+	"os"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -132,6 +133,15 @@ func (o *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return provider.GenerateResponse{}, fmt.Errorf("ollama: read response: %w", err)
+	}
+
+	if wireLog := os.Getenv("PRIZM_OLLAMA_WIRE_LOG"); wireLog != "" {
+		// Qualification instrumentation: tees raw request/response bodies so that
+		// schema-flake diagnosis runs on captured bytes instead of reconstructions.
+		if f, ferr := os.OpenFile(wireLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); ferr == nil {
+			fmt.Fprintf(f, "=== REQUEST %s ===\n%s\n=== RESPONSE ===\n%s\n", time.Now().UTC().Format(time.RFC3339), bodyBytes, respBody)
+			f.Close()
+		}
 	}
 
 	if resp.StatusCode != http.StatusOK {
