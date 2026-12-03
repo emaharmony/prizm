@@ -8,6 +8,8 @@
 //   - daily_review: Review state, check for stale tasks, summarize progress
 //   - memory_consolidation: Trigger Remembrance dream cycle
 //   - check_prs: Check for open PRs and notify
+//   - workflow_health_check: Deterministic audit of serve log / scheduler /
+//     binary freshness; reports new error signatures to sys-manager
 package main
 
 import (
@@ -177,6 +179,12 @@ Be thorough, proactive, and fast. START WITH A TOOL CALL, not prose.`,
 		ChannelID: "1526378127528427602", // sys-manager: pings Lumi on new unaddressed PR comments
 		MaxTokens: 0,
 		SkipLLM:   true, // pure gh API scan + state compare, zero tokens
+	},
+	"workflow_health_check": {
+		Prompt:    ``, // unused: direct action, no LLM
+		ChannelID: "1526378127528427602", // sys-manager: pings Lumi on workflow bugs/issues
+		MaxTokens: 0,
+		SkipLLM:   true, // deterministic log/state audit, zero tokens
 	},
 	"review_improvements": {
 		Prompt: `You are reviewing active improvement proposals.
@@ -905,6 +913,8 @@ func (wh *WakeHandler) handleDirectAction(action string, actionDef wakeAction, f
 		resultContent = wh.checkPRStatus()
 	case "pr_comment_watch":
 		resultContent = wh.watchPRComments()
+	case "workflow_health_check":
+		resultContent = wh.workflowHealthCheck()
 	case "factory_status_digest":
 		resultContent = wh.factoryStatusDigest()
 	case "status_report":
