@@ -632,7 +632,7 @@ func executeServe(args []string) {
 		if memCfg.QueryPlannerEnabled {
 			qpModel := memCfg.QueryPlannerModel
 			if qpModel == "" {
-				qpModel = "deepseek-v4-flash:cloud"
+				qpModel = "glm-5.3-flash:cloud"
 			}
 			qpTimeout := 300 * time.Second // default 5 min
 			if memCfg.QueryPlannerTimeoutS > 0 {

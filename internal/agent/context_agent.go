@@ -49,7 +49,7 @@ type compressedContext struct {
 // CompressionConfig controls context compression behavior.
 type CompressionConfig struct {
 	Enabled    bool   `yaml:"enabled"`     // default: true
-	Model      string `yaml:"model"`       // default: deepseek-v4-flash:cloud
+	Model      string `yaml:"model"`       // default: glm-5.3-flash:cloud
 	OllamaURL  string `yaml:"ollama_url"`  // default: http://localhost:11434
 	CacheTTL   string `yaml:"cache_ttl"`   // default: 5m
 	MaxContext int    `yaml:"max_context"` // default: 400 tokens (~1600 chars)
@@ -59,7 +59,7 @@ type CompressionConfig struct {
 func DefaultCompressionConfig() CompressionConfig {
 	return CompressionConfig{
 		Enabled:    true,
-		Model:      "deepseek-v4-flash:cloud",
+		Model:      "glm-5.3-flash:cloud",
 		OllamaURL:  "http://localhost:11434",
 		CacheTTL:   "5m",
 		MaxContext: 400,
@@ -362,7 +362,9 @@ func (ca *ContextAgent) maxPredictTokens() int {
 	if ca.maxContext <= 0 {
 		return 512
 	}
-	return ca.maxContext * 2 // generous buffer
+	// GLM-5.3 thinking burns part of num_predict before the public answer;
+	// 4× maxContext leaves headroom for reasoning so the public block survives.
+	return ca.maxContext * 4
 }
 
 func (ca *ContextAgent) InvalidateCache() {
