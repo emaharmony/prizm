@@ -36,6 +36,13 @@ type Limits struct {
 	// reviewer_reserve_needed. The reviewer itself admits normally against
 	// global + its own RoleAttemptBudgets entry. Zero = disabled (legacy).
 	ReviewerReserve int
+	// ReviewerReserveTokens reserves a cumulative input-token tail for the
+	// "reviewer" role (D8): a non-reviewer role whose admission would leave
+	// less than the reserve is refused with reviewer_token_reserve_needed
+	// (role-local refusal; the ledger stays open for the reviewer). The
+	// reviewer admits normally against the full token ceiling. Zero =
+	// disabled (legacy).
+	ReviewerReserveTokens int64
 }
 
 // DefaultHeadroomInputPct is used when HeadroomInputPct is zero.
@@ -160,6 +167,18 @@ func (s *Supervisor) ReserveRole(role string) error {
 		}
 	}
 	inFlightIn := s.inFlightInputEstimateLocked() + s.newCallInputEstimateLocked()
+	// D8: reviewer TOKEN tail reserve. A non-reviewer role whose admission
+	// would consume into the reviewer's reserved input tail is refused
+	// role-locally BEFORE the global projection stop poisons the ledger (the
+	// reviewer must stay able to enter; nothing is billed on refusal).
+	if s.limits.ReviewerReserveTokens > 0 && role != "" && role != "reviewer" &&
+		s.limits.MaxInputTokens >= 0 {
+		admittedAfter := s.in + inFlightIn
+		if s.limits.MaxInputTokens-admittedAfter < s.limits.ReviewerReserveTokens {
+			s.lastRoleRefusal = "reviewer_token_reserve_needed"
+			return ErrReviewerReserveNeeded
+		}
+	}
 	if s.limits.MaxInputTokens >= 0 && s.in+inFlightIn >= s.limits.MaxInputTokens {
 		s.stopped = true
 		s.stopAt = time.Now()
