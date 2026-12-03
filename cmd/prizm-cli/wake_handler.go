@@ -172,6 +172,12 @@ Be thorough, proactive, and fast. START WITH A TOOL CALL, not prose.`,
 		MaxTokens: 0,
 		SkipLLM:   true, // Pure introspection — no LLM needed
 	},
+	"pr_comment_watch": {
+		Prompt:    ``,                    // unused: direct action, no LLM
+		ChannelID: "1526378127528427602", // sys-manager: pings Lumi on new unaddressed PR comments
+		MaxTokens: 0,
+		SkipLLM:   true, // pure gh API scan + state compare, zero tokens
+	},
 	"review_improvements": {
 		Prompt: `You are reviewing active improvement proposals.
 
@@ -897,6 +903,8 @@ func (wh *WakeHandler) handleDirectAction(action string, actionDef wakeAction, f
 	switch action {
 	case "check_prs":
 		resultContent = wh.checkPRStatus()
+	case "pr_comment_watch":
+		resultContent = wh.watchPRComments()
 	case "factory_status_digest":
 		resultContent = wh.factoryStatusDigest()
 	case "status_report":
@@ -1138,7 +1146,284 @@ func (wh *WakeHandler) checkPRStatus() string {
 	return wh.formatPRList(string(output))
 }
 
-// formatPRList formats gh pr list JSON output into a readable Discord message.
+// prWatchRepo is one repository watched by pr_comment_watch.
+type prWatchRepo struct {
+	Owner string `json:"owner"`
+	Name  string `json:"name"`
+}
+
+// prWatchState persists last-seen comment ids per repo/PR so only NEW
+// comments trigger a ping. Stored under the Prism data dir (git-ignored).
+type prWatchState struct {
+	Repos map[string]map[int]prWatchMax `json:"repos"` // "owner/name" -> PR -> last-seen max ids
+}
+
+type prWatchMax struct {
+	IssueCommentMax  int64 `json:"issue_comment_max"`
+	ReviewCommentMax int64 `json:"review_comment_max"`
+}
+
+// defaultPRWatchRepos is used when no pr_comment_watch config file exists.
+// The config file (pr-comment-watch.json next to the state file) may override
+// the repo list without a code change:
+//
+//	{ "repos": [ {"owner": "emaharmony", "name": "prizm"} ] }
+func defaultPRWatchRepos() []prWatchRepo {
+	return []prWatchRepo{
+		{Owner: "emaharmony", Name: "prizm"},
+		{Owner: "emaharmony", Name: "blipbop"},
+	}
+}
+
+// watchPRComments scans watched repos for comments newer than the persisted
+// last-seen ids and returns a Discord-ready ping (or "" to stay silent).
+// Deterministic: gh CLI reads + JSON state compare. Zero LLM tokens.
+func (wh *WakeHandler) watchPRComments() string {
+	repos, statePath := wh.prWatchConfig()
+	st := wh.loadPRWatchState(statePath)
+
+	ping := ""
+	for _, repo := range repos {
+		slug := repo.Owner + "/" + repo.Name
+		freshPRs, newState := wh.scanPRCommentsForRepo(repo, st.Repos[slug])
+		st.Repos[slug] = newState
+		if len(freshPRs) > 0 {
+			ping += formatFreshPRComments(slug, freshPRs)
+		}
+	}
+
+	// Persist updated ids after the scan cycle.
+	wh.savePRWatchState(statePath, st)
+	return ping
+}
+
+// prWatchConfig resolves the repo list and the state/config file paths.
+func (wh *WakeHandler) prWatchConfig() ([]prWatchRepo, string) {
+	dataDir := ""
+	if wh.cfg != nil && wh.cfg.Prizm.DataDir != "" {
+		dataDir = wh.cfg.Prizm.DataDir
+	}
+	if dataDir == "" {
+		dataDir = filepath.Join(os.Getenv("HOME"), ".prizm", "data")
+	}
+	if !filepath.IsAbs(dataDir) {
+		dataDir = filepath.Join(".", dataDir)
+	}
+	_ = os.MkdirAll(dataDir, 0o755)
+
+	statePath := filepath.Join(dataDir, "pr-comment-watch-state.json")
+	cfgPath := filepath.Join(dataDir, "pr-comment-watch.json")
+
+	repos := defaultPRWatchRepos()
+	if raw, err := os.ReadFile(cfgPath); err == nil {
+		var cfg struct {
+			Repos []prWatchRepo `json:"repos"`
+		}
+		if json.Unmarshal(raw, &cfg) == nil && len(cfg.Repos) > 0 {
+			repos = cfg.Repos
+		}
+	}
+	return repos, statePath
+}
+
+// freshComments describes new comments on one PR since the previous scan.
+type freshComments struct {
+	Number int
+	Title  string
+	Items  []freshComment
+}
+
+type freshComment struct {
+	Kind         string // "issues" (conversation) or "pulls" (inline review)
+	ID           int64
+	Author       string
+	Excerpt      string
+	IsOwnComment bool // the authenticated account's own replies are not "to address"
+}
+
+func (wh *WakeHandler) scanPRCommentsForRepo(repo prWatchRepo, prev map[int]prWatchMax) ([]freshComments, map[int]prWatchMax) {
+	slug := repo.Owner + "/" + repo.Name
+	_, cancel := stdcontext.WithTimeout(stdcontext.Background(), 60*time.Second)
+	defer cancel()
+
+	prsRaw, err := ghAPICall("repos/" + slug + "/pulls?state=open&per_page=50")
+	if err != nil {
+		log.Printf("[WAKE] pr_comment_watch: listing PRs for %s: %v", slug, err)
+		return nil, prev
+	}
+	var prs []struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+	}
+	if err := json.Unmarshal(prsRaw, &prs); err != nil {
+		log.Printf("[WAKE] pr_comment_watch: parse PRs for %s: %v", slug, err)
+		return nil, prev
+	}
+
+	var fresh []freshComments
+	next := make(map[int]prWatchMax, len(prs))
+
+	for _, pr := range prs {
+		issueComments := wh.fetchPRComments(slug, pr.Number, "issues")
+		reviewComments := wh.fetchPRComments(slug, pr.Number, "pulls")
+		next[pr.Number] = prWatchMax{
+			IssueCommentMax:  maxCommentID(issueComments),
+			ReviewCommentMax: maxCommentID(reviewComments),
+		}
+
+		prior, seen := prev[pr.Number]
+		if !seen {
+			// First sight of this PR: baseline silently. Never ping on day one.
+			continue
+		}
+		var items []freshComment
+		items = append(items, filterFreshComments(issueComments, prior.IssueCommentMax)...)
+		items = append(items, filterFreshComments(reviewComments, prior.ReviewCommentMax)...)
+		if len(items) == 0 {
+			continue
+		}
+		fresh = append(fresh, freshComments{Number: pr.Number, Title: pr.Title, Items: items})
+	}
+	return fresh, next
+}
+
+// rawComment is the shared subset of GitHub issue/review comment JSON.
+type rawComment struct {
+	ID   int64 `json:"id"`
+	User struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Body      string `json:"body"`
+	CreatedAt string `json:"created_at"`
+}
+
+// fetchPRComments fetches one comment collection for a PR.
+// kind: "issues" (conversation comments) or "pulls" (inline review comments).
+func (wh *WakeHandler) fetchPRComments(slug string, number int, kind string) []freshComment {
+	raw, err := ghAPICall(fmt.Sprintf("repos/%s/%s/%d/comments?per_page=100", slug, kind, number))
+	if err != nil {
+		log.Printf("[WAKE] pr_comment_watch: %s comments on %s#%d: %v", kind, slug, number, err)
+		return nil
+	}
+	var raws []rawComment
+	if err := json.Unmarshal(raw, &raws); err != nil {
+		log.Printf("[WAKE] pr_comment_watch: parse %s/%d comments: %v", slug, number, err)
+		return nil
+	}
+	whoami := ghAPIUser()
+	items := make([]freshComment, 0, len(raws))
+	for _, c := range raws {
+		excerpt := strings.ReplaceAll(firstLine(c.Body), "\r", "")
+		if len(excerpt) > 120 {
+			excerpt = excerpt[:117] + "..."
+		}
+		items = append(items, freshComment{
+			Kind: kind, ID: c.ID, Author: c.User.Login, Excerpt: excerpt,
+			IsOwnComment: whoami != "" && c.User.Login == whoami,
+		})
+	}
+	return items
+}
+
+func maxCommentID(items []freshComment) int64 {
+	var max int64
+	for _, c := range items {
+		if c.ID > max {
+			max = c.ID
+		}
+	}
+	return max
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	return s
+}
+
+// filterFreshComments keeps comments newer than the stored watermark,
+// excluding the authenticated account's own replies (a reply that resolves a
+// review is not new work to address).
+func filterFreshComments(items []freshComment, watermark int64) []freshComment {
+	var out []freshComment
+	for _, c := range items {
+		if c.ID > watermark && !c.IsOwnComment {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func formatFreshPRComments(slug string, fresh []freshComments) string {
+	var sb strings.Builder
+	for _, fr := range fresh {
+		sb.WriteString(fmt.Sprintf("\n\u2022 **PR #%d — %s** (%d new comment(s))\n", fr.Number, fr.Title, len(fr.Items)))
+		for _, c := range fr.Items {
+			sb.WriteString(fmt.Sprintf("  [%s] %s: %s\n  %s#issuecomment-%d\n", c.Kind, c.Author, c.Excerpt, prURL(slug, fr.Number), c.ID))
+		}
+	}
+	return sb.String()
+}
+
+func prURL(slug string, number int) string {
+	return "https://github.com/" + slug + "/pull/" + fmt.Sprint(number)
+}
+
+// ghAPICall shells out to `gh api` (reuses host auth + config) and returns raw JSON.
+func ghAPICall(path string) ([]byte, error) {
+	cmd := exec.Command("gh", "api", path)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ghAPIUser returns the authenticated GitHub login ("" when unavailable).
+var (
+	ghUserOnce sync.Once
+	ghUserVal  string
+)
+
+func ghAPIUser() string {
+	ghUserOnce.Do(func() {
+		out, err := exec.Command("gh", "api", "user", "--jq", ".login").Output()
+		if err != nil {
+			return
+		}
+		ghUserVal = strings.TrimSpace(string(out))
+	})
+	return ghUserVal
+}
+
+// loadPRWatchState reads the persisted last-seen comment ids (empty map when
+// the file is absent or corrupt — first scan baselines without pinging).
+func (wh *WakeHandler) loadPRWatchState(path string) *prWatchState {
+	st := &prWatchState{Repos: make(map[string]map[int]prWatchMax)}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return st
+	}
+	_ = json.Unmarshal(raw, st)
+	if st.Repos == nil {
+		st.Repos = make(map[string]map[int]prWatchMax)
+	}
+	return st
+}
+
+func (wh *WakeHandler) savePRWatchState(path string, st *prWatchState) {
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		log.Printf("[WAKE] pr_comment_watch: marshal state: %v", err)
+		return
+	}
+	if err := os.WriteFile(path, append(raw, '\n'), 0o644); err != nil {
+		log.Printf("[WAKE] pr_comment_watch: write state: %v", err)
+	}
+}
+
 func (wh *WakeHandler) formatPRList(jsonOutput string) string {
 	type PRAuthor struct {
 		Login string `json:"login"`

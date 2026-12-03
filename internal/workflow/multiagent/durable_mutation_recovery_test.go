@@ -219,7 +219,7 @@ func (unreconciledRunner) RunRole(context.Context, RoleRunRequest) (RoleRunResul
 	return RoleRunResult{}, errors.New("unused")
 }
 
-// §4 gate (the run_01M8PH4RN4M53F6FBQA20CDAPK class, now durable-first): a
+// §4 gate (the run-2 reply-exhaustion class, now durable-first): a
 // record ALREADY pausing for execution_reconciliation re-verifies workspace
 // evidence on resume; a proven-applied mutation converts to the approved-task
 // pipeline instead of re-pausing forever. No re-application, no model call.

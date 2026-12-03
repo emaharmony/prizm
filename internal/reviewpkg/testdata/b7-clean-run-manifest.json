@@ -1,10 +1,10 @@
 {
   "schema_version": 2,
-  "run_id": "run_01M8MGTVAH8S67P5QKHENKA6XN",
+  "run_id": "run-fixture-b7-clean",
   "workflow_id": "multi-agent-software-task",
   "input": {
     "objective": "Fix ValidISBN10 in isbn.go: the check digit validation must use the standard weighted ISBN-10 checksum (weights 10,9,...,1 with X=10) so all cases in isbn_test.go pass. Keep the existing public API. Do not modify isbn_test.go.",
-    "workspace": "/tmp/ma-repo-test/govrepo",
+    "workspace": "/tmp/eval-fixtures/govrepo",
     "constraints": [
       "When proposing changes, emit apply_patch_proposal with EXACTLY two input fields: patch (one complete unified diff) and base_sha (the exact HEAD SHA given in the task). Hunk headers must quote correct @@ -start,count +start,count @@ values.",
       "Do not modify isbn_test.go",
@@ -221,8 +221,8 @@
     }
   },
   "workspace_id": "workspace_b4d91f944a555a1caba4d03a",
-  "workspace_path": "/private/tmp/ma-repo-test/govrepo/.prizm/worktrees/run_01M8MGTVAH8S67P5QKHENKA6XN",
-  "source_workspace_path": "/private/tmp/ma-repo-test/govrepo",
+  "workspace_path": "/tmp/eval-fixtures/govrepo/.prizm/worktrees/run-fixture-b7-clean",
+  "source_workspace_path": "/tmp/eval-fixtures/govrepo",
   "workspace_cleaned": true,
   "validation_profile_fingerprints": {
     "go_test_all": "632018ab1cf493c43c563b853e621873017ec6768e35f75a028e77a311f26471"

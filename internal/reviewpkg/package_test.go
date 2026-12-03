@@ -16,7 +16,7 @@ func b7CleanRunInput(t *testing.T) Input {
 		t.Fatalf("diff fixture: %v", err)
 	}
 	return Input{
-		TaskID: "run_01M8MGTVAH8S67P5QKHENKA6XN",
+		TaskID: "run-fixture-b7-clean",
 		Acceptance: []string{
 			"ValidISBN10 uses weighted ISBN-10 checksum (weights 10..1, X=10)",
 			"All cases in isbn_test.go pass",

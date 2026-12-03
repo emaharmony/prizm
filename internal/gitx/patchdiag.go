@@ -46,8 +46,6 @@ const (
 	diagNonRetryableSent = "internal_parse_error"
 )
 
-// maxPatchDiagBytes bounds the non-marker detail text.
-
 // DiagnosePatch returns a bounded deterministic diagnostic for a patch that
 // PatchSourceRanges rejects, or nil when the patch parses cleanly. It re-runs
 // the same classification PatchSourceRanges performs so the feedback loop and
