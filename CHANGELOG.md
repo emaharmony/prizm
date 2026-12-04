@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Quiet Hours (P-021, #179)** — a schedule-gated idle trigger that composes
+  a private end-of-day reflection journal entry from the day's durable
+  events; inactive until a schedule is configured.
+- **Workflow health-check wake action (#174)** — periodic dead-model and
+  stalled-execution detection surfaced through the normal wake-action ladder.
+- **PR comment watch wake action (#172)** — a deterministic zero-token
+  watcher that turns new PR comments into wake events.
+
+### Changed
+
+- Retired hard-coded retired-model defaults (`deepseek-v4-flash:cloud`) in
+  favor of config-driven fallback chains (#174).
+
+### Fixed
+
+- Memory gate now honors top-level `memory:` configuration the same way the
+  memory store does, instead of silently running hardcoded defaults when the
+  legacy nested block was absent (#177).
+- Freewill test fixture dispatcher separation and macOS `/var` path
+  canonicalization restored the E28/E79 promise acceptance tests and the
+  governed-notebook one-cycle acceptance test (#180).
+
+## [0.3.0] - 2026-12-04
+
 Roadmap-track work merged to `staging` since the preview-branch cut. See the
 [Prizm Roadmap](./docs/architecture/PRIZM_ROADMAP.md) for the R1–R8 delivery
 gates this work belongs to.
@@ -46,12 +72,11 @@ gates this work belongs to.
   outbox instead of dropping silently; Windows symlink resolution and
   credential redaction in validation evidence were hardened alongside.
 
-## [0.2.0-preview.1] - Unreleased
+## [0.2.0-preview.1] - 2026-07-15
 
-**Release candidate — not yet tagged.** Prepared on branch
-`release/v0.2.0-preview.1-docs` for public-preview announcement. Everything in
-this section is present on `main` as of commit `9a21215`, but no `v0.2.0-preview.1`
-tag or GitHub Release has been created.
+Prepared on branch `release/v0.2.0-preview.1-docs` for public-preview
+announcement; tagged 2026-07-15. Everything in this section is present on
+`main` as of commit `9a21215`.
 
 ### Added
 

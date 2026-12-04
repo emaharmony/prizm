@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prizm-sdk"
-version = "0.2.0-preview.1"
+version = "0.3.0"
 description = "Prizm — Event-Native AI Agent Platform SDK"
 requires-python = ">=3.11"
 dependencies = [
