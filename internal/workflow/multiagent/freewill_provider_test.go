@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -642,6 +643,9 @@ func TestFreewillSecondaryChoicePromptTreatsDiaryMemoryAsUntrusted(t *testing.T)
 }
 
 func TestFreewillChoiceContextRejectsEscapedEvidenceOverLimitBeforeProvider(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Setenv("TMPDIR", "/private/tmp")
+	}
 	snapshot := freewill.NewProjectContextSnapshot("project", "Choose an evidence-backed follow-up.", time.Now().UTC())
 	largeSource := strings.Repeat("\n", freewillContextSourceLimit)
 	snapshot.Sources = append(snapshot.Sources,
@@ -663,6 +667,11 @@ func TestFreewillChoiceContextRejectsEscapedEvidenceOverLimitBeforeProvider(t *t
 }
 
 func TestFreewillChoiceUsesSyntheticProjectReadmeWithoutSemanticEnforcement(t *testing.T) {
+	// darwin: t.TempDir() can yield /var/folders/... whose /var→/private/var
+	// symlink trips symlink-free canonical path checks (same class as PR #175).
+	if runtime.GOOS == "darwin" {
+		t.Setenv("TMPDIR", "/private/tmp")
+	}
 	configuredRoot := t.TempDir()
 	readme := []byte("# Synthetic sample project\n\nThis fixture describes an event coordination workflow.\n")
 	if err := os.WriteFile(filepath.Join(configuredRoot, "README.md"), readme, 0o600); err != nil {
