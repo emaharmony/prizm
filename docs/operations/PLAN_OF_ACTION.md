@@ -1,3 +1,216 @@
+## Current Handoff: FW-P1 exact tracked project context; real Prizm proof not yet achieved (2026-11-16)
+
+**Roadmap IDs:** FW-P1 and CTX-01–05. Baseline is Freewill integration merge
+`d369cebb79620faa7462ca6279aa8df751ebc31d`.
+
+The project-context seam now supports an opt-in exact allowlist of tracked
+Markdown paths, optional exact heading anchors, bounded excerpts, and
+Git-HEAD-pinned v3 provenance. It rejects unsafe, ignored, untracked, symlink,
+dirty, and Git pathspec-magic inputs. Project configuration remains the source
+of exact remote project/repository binding. Split full-blob revision and
+excerpt digest is accepted only for `git_tracked_file`; host facts and local
+files retain revision/digest equality. The allowlist pins one HEAD before file
+reads. Heading selection ignores fenced and indented code lookalikes.
+
+PR #158 merged into `codex/freewill-integration` at
+`98fcbcbb6f4b40110f19f95b79d9f2aa426d2e44`, from exact reviewed head
+`d838575f0e9a3a7031a307fb9bf508486efe10fa` and base
+`d369cebb79620faa7462ca6279aa8df751ebc31d`. Exact-head CI run
+`43981422788` passed all five jobs: Linux tests/race, Linux lint, Windows
+build/basic tests/CLI smoke, Python tests, and OCI sandbox. The native CLI
+build SHA-256 was
+`66CC41019B1D526089D4F890BFBE6707F08E06E5511D23DDB8DCE7172B8DEC3F`.
+
+Two bounded `prizm serve` attempts used `glm-5.3-flash:cloud` with the
+machine-scope key assigned only to each isolated serve process. The first used
+the public README and two roadmap sections; the second used only the README
+and the FW-P1 implementation-roadmap section. Both used temporary
+`intention.propose: require_approval` policy and disabled execution. Neither
+produced candidates or a proposal: run
+`freewill-93783ec34f3975df35041425756f6f1f` ended while selecting after three
+schema-correction failures, and
+`freewill-1a315d8a3d2c8d6fad8961fd0bcb5537` remained selecting after two.
+No approval, dispatch, apply, or tool event occurred. Failed runs did not
+persist a project-source manifest, so their source citations and semantic
+relevance cannot be claimed. No screenshot was captured because there was no
+pending project proposal to show.
+
+**Next action:** retain the exact-read scope and validators. Real-project
+grounding remains unproven because the bounded Cloud runs produced no
+candidates; investigate the response-contract failures before any further
+probe. Do not mark real-project grounding or visible proof complete; do not
+stage or deploy.
+
+**Independent model-free recovery check:** E70 adds a synthetic three-process
+test of missing actor-admission recovery through `FreewillWakeService.RecoverPending`.
+It verifies a durable halt without a selector call and a no-op replay after a
+second process restart. This is service-level evidence, not a standalone
+`prizm serve` recovery or full CORE-04 acceptance. Keep FW-P3/CORE-04 and R1
+recovery open; the next bounded checkpoint should exercise the served recovery
+path across process restart without approving or applying a real action.
+
+## Previous Handoff: FW-G2/E69 composed OCI network and host-path boundary probe (2026-11-16)
+
+**Roadmap IDs:** FW-P2 and FW-G2; B1/B2 and R1/G1 remain open. Branch
+`codex/freewill-g2-b2-network-host-boundary` starts at current integration
+`bfdf1bcf334dff01824eadf222408281ffdca715` (PR #154).
+
+`TestFreewillProductionNetworkAndHostPathBoundariesOCI` composes the served
+Freewill dispatcher with a synthetic parent grant and one real OCI child. The
+child attempts to read and write a synthetic sentinel outside its authorized
+mounts and connect to a local test listener. Before the boundary probe, a
+separate no-network cached-image container running as UID 1000 successfully
+reads the 0666 sentinel and writes a disposable sibling in its test-owned 0777
+directory, ruling out DAC denial as the reason for the composed denial. The host verifies
+the sentinel is unchanged and the listener accepted no connection. A small synthetic
+`boundary_probe.md` is exported to the sandbox review ZIP and contains the
+observed markers. The test confirms one child patch remains pending, the
+served parent identifies that child, both source and child worktrees are
+clean, the marker was not applied, and the scripted provider trace is bounded
+at four calls. It stops before the child patch grant/apply. The harness uses a
+test-created synthetic parent grant only to enter the governed child path.
+
+**Verification:** `GOOS=linux GOARCH=amd64 go test -c` passed on Windows. The
+native Linux OCI test passed in 1.72s on Docker Engine 29.9.2 with cached image
+`debian@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc`;
+the Freewill test run ID was `run_8d6df0c0f83785cb55b586fe0c`. A disposable
+runner used a fresh named volume mounted at the daemon-visible mountpoint; a
+nested read-only mount preflight confirmed the same marker was visible to the
+runner and daemon. A separate UID 1000 DAC-positive preflight read the sentinel
+and wrote a disposable sibling before the composed test. The runner and volume were removed, and no image was pulled or deleted. The synthetic child only attempted local loopback; there was no
+external probe, secret, private data, or project write. Existing
+`TestRunArgsEnforceContainerBoundary` asserts `--network=none`; this composed
+test separately verifies the listener outcome. Test binary SHA-256:
+`1C11C158079636F4B090B6021FF7F190DA802EDF0C776CD7F62D40E8F861CD4C`.
+Visual review is not applicable.
+
+**Limits and next action:** This is one synthetic composed listener/sentinel
+proof, not broad B2 acceptance. It does not cover general internet egress,
+symlink/traversal attacks, host secret discovery, identity, budgets, tool
+chaining, worker loss, or R1/G1 approval/apply/verify/resume. The pending
+proposal is evidence only and is not applied. Obtain independent review of the
+local commit before any PR; do not target staging or deploy.
+
+## Current Handoff: FW-G2/E68 revoked parent approval before OCI launch (2026-11-15)
+
+**Roadmap IDs:** FW-P2 and FW-G2; R1/G1 remains an upstream acceptance gate.
+Branch `codex/freewill-g2-revocation-before-oci` is based on integration merge
+`61295cfb1f0505ba8c8e522fe101e2ade9a4e055` (PR #153 includes E45). Test commit
+`e1dc64a456e5aeb703deeba16c8552721d7d7749` adds one Linux-only synthetic
+served authorization regression; no runtime authority code or package was
+changed.
+
+`TestFreewillProductionRevokedApprovalBeforeOCILaunch` creates a pending
+synthetic intention approval, uses the authenticated operator-control API to
+halt and unhalt the exact agent/project/workspace scope, then attempts the
+original grant through the served approval API. The stale grant is rejected
+with HTTP 409. SQLite retains the advanced control generation, and a fresh
+read-only store/status reader projects the approval as `revoked`, lifecycle
+`halted`, and execution-disabled. The stored parent checkpoint and approval
+record themselves remain approval-pending; the test does not claim a persisted
+terminal run transition. It verifies no dispatch/child ID, no child approval,
+apply, validation, provider call, managed OCI container change, source
+artifact, or synthetic-source repository mutation. The parent approval remains
+pending; no decision is granted.
+
+**Verification:** On the Windows host, the Linux CLI test binary cross-compiled
+successfully. The exact test passed on Linux against Docker Engine 29.9.2 and
+the cached image
+`debian@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc`,
+using `-test.run=^TestFreewillProductionRevokedApprovalBeforeOCILaunch$ -test.count=1 -test.timeout=7m`
+in a disposable Debian runner with the existing Docker socket. The runner
+installed `docker.io` and `git` only inside its `--rm` container; no image was
+pulled or deleted. `git diff --check` passed. Visual review is not applicable.
+
+**Limits and next action:** E68 is a single synthetic pre-dispatch revocation
+proof. It does not close broad FW-G2 isolation, budgets, network/secret,
+identity, or adversarial-path gates, nor R1/G1 real approval/apply/verify/resume
+and worker-loss acceptance. The existing parent status projection derives
+revocation from the durable control generation while its stored approval
+checkpoint remains pending. Obtain independent review of the local test and
+documentation diff before any PR. Keep the branch local; do not stage or
+deploy.
+
+## Current Handoff: FW-G2/E45 in-flight OCI halt acceptance (2026-11-15)
+
+**Roadmap IDs:** FW-P2 and FW-G2; R1/G1 remains an upstream acceptance gate.
+This local branch `codex/freewill-g2-e45-halt` is based on the exact
+`codex/freewill-integration` merge commit `445953cc7e07977654f4989829d9d52a535b77ed`
+(PR #152; includes PR #151). No staging merge or deployment is authorized.
+
+**Observed acceptance:** The Linux-only
+`TestFreewillProductionOperatorHaltDuringOCI` now runs against the available
+Docker Desktop Linux engine (29.9.2) using the already-cached immutable Debian
+image `debian@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc`.
+It drives a synthetic parent intention through the local test approval API,
+starts a synthetic OCI child, issues a same-scope operator halt while the child
+is active, and verifies container removal, durable parent/child cancellation,
+preserved wake and selected-intention correlation IDs, no validation or
+approved artifact, and no replay or provider work after same-runtime recovery,
+unhalt, and recovery through a freshly constructed durable runtime and approval
+service backed by reopened SQLite stores. The test stops before child patch
+approval/apply; the source fixture is synthetic and unchanged.
+
+**Verification:** The Linux test binary was cross-compiled from the Windows
+checkout, then executed on Linux in a disposable runner container with the
+existing Docker socket and cached image. Only `docker.io` and `git` were
+installed inside that throwaway runner; no Docker image was pulled or deleted.
+`TestFreewillProductionOperatorHaltDuringOCI` passed (8.14s). Visual review is
+not applicable. The test was extended with assertions for persisted wake and
+intention correlation lineage and no provider calls after fresh-runtime
+recovery.
+
+**Limits and next action:** This is one synthetic halt/cancellation proof. It
+does not close broad FW-G2 isolation, network/secret, identity, budget,
+revocation, or adversarial-path gates, nor R1/G1's real approval/apply/verify/
+resume and worker-loss acceptance. Obtain independent review of this test and
+documentation diff before any PR; keep the milestone on
+`codex/freewill-integration` and do not promote to staging.
+
+## Current Handoff: CTX-05 host-owned GLM idea mapper (2026-11-15)
+
+**Roadmap IDs:** FW-003; CTX-01–05. PR #151 merged into `codex/freewill-integration` at `1f31d058bccb5753c7e2558e0aaaab218ef46aa8`, based on PR #150 merge `86701aca71a2f8cdebe6df71b942d5f5861a7379`. Exact-head CI run #296 (`43798511932`) passed all required jobs. The reviewed branch was `codex/freewill-ctx05-host-mapper`. No staging merge or deployment is authorized.
+
+**Reviewed change:** For exact `glm-5.3-flash:cloud`, both idea and choice stages use compact bounded JSON inputs and host-parsed line contracts without native output schemas; local `glm-5.3-flash` keeps its JSON/schema paths. Idea projection sends only egress-authorized source IDs/content and supplied roadmap action ID/text/source ID, gated by existing `SelectorEgressAllowed`; profile, paths, revisions, digests, commit metadata, and unapproved pathless sources remain host-side. The full snapshot remains available to host provenance/action validation. The host maps IDEA/SCORE/FACTORS/optional ACTION_ID/BASIS_REFS/UNCERTAINTY/RATIONALE into typed proposals and constructs candidate IDs. Choice projection sends the objective and host candidate IDs, validated ephemeral model IDEA labels, scores, and factors; it excludes project evidence and optional preference hypothesis/source-pair data because no separate Cloud-egress authorization exists. Local Flash preference influence remains on its existing authorized JSON path. Final proposal titles/goals remain bound to host roadmap action text. Exact source/action binding, rationale and idea safety, scope, budget, and `decision_only` remain host-owned. `NONE` is reserved and rejected as a host candidate ID. Distinct ideas may cite the same exact host action. No package or authority path was added.
+
+**Validation:** Full `internal/workflow/multiagent`, Ollama provider, selected offline E57 binding/fake-serve/egress/metadata tests, and focused served GLM fixture tests passed. Exact-head CI run #296 (`43798511932`) passed Linux build/tests/race, Windows, Python, OCI, and lint. The served synthetic run `freewill-c7cf9b56e8c6c73893d138f4d38c8283` (`TestE57StandaloneLiveGLMSyntheticActionGrounding`) completed 2 wakes/1 recovery within the four-call cap. First attempt failed `invalid_project_basis`; the bounded recovery succeeded with 3 candidates, an allowed choice, exact host action and basis bindings, uncertainty and source manifest present, pending approval, and zero effects. `raw_output_recorded=false`. Visual review is not applicable.
+
+**Open gates and next action:** PR #151 is merged and the bounded synthetic served semantic gate passes for this scenario. Keep the broader CTX slice in progress: this does not establish general semantic entailment, real-project grounding, or live GitHub refresh. Continue the remaining CTX roadmap gates using synthetic/project-safe inputs and existing egress authorization. Do not promote to staging or deploy.
+
+---
+
+## Prior Handoff: FW-02 served event and scheduled-wake acceptance (2026-11-15)
+
+**Roadmap:** FW-P1 / FW-002 (FW-02). Local branch `codex/fw02-served-event-timer` is based on `937a2f10898be4fec5deed23bb12d4f768520c82`, the supplied Freewill integration baseline.
+
+**Change and evidence:** The existing CLI NATS/serve acceptance now runs with both an allowlisted event kind and an enabled scheduled source. It rejects unlisted and subject/envelope-mismatched events, persists distinct decision-only runs for one allowed event and one injected scheduled tick, and proves one wake/selection trace per run. Replaying the event ID after closing and reopening the runtime/store adds no run and no selector call. Both traces have zero approval, dispatch, tool, action, or apply events. The local synthetic-provider test passed: `go test -count=1 ./cmd/prizm-cli -run '^TestFreewillEventWakeNATSServeAllowlistAndDedupeAfterRuntimeReopen$'`; `gofmt` and `git diff --check` passed.
+
+**Limits:** The scheduled tick is injected over NATS, not produced by an actual cron wait. Runtime close/open is in-process, not an OS-process restart. Events delivered while another wake holds actor admission are not buffered; no retry or queue behavior was added. This is backend evidence; visual review is not applicable. FW-02 remains in progress, and this does not close R1/G1, FW-G2, provider-backed semantic acceptance, or serve-process acceptance.
+
+**Next action:** Keep the milestone local. Resolve the earlier GLM/CTX dependency order and obtain independent review before any public PR; do not promote to `staging`.
+
+---
+
+## Previous Handoff: CTX-05 GLM schema/feedback PR4 candidate (2026-11-15)
+
+**Roadmap IDs:** FW-003; CTX-01–05. Restacked on PR3 merge `46f42596275091b2b734344afe6bc8c5102bf9cf` (tree `8b63bd28dc54358b30e016487af2fbdd168512fc`), the exact current `codex/freewill-integration` head.
+
+**Scope:** Local branch `codex/freewill-ctx05-pr4` carries native JSON schemas and stage-correct retry feedback for GLM Flash. The direct Cloud route forwards the selector schema; local Ollama retains its compatibility behavior. The idea schema pairs the only valid candidate/sleep combinations and carries idea/rationale length bounds. Host validation remains authoritative for word count, unsafe content, provenance, and action binding. No package or authority path was added.
+
+**Validation:** Full `internal/provider/ollama` and `internal/workflow/multiagent` package tests passed. Focused synthetic E57 host-binding, fake-serve, and safe-diagnostic tests passed. `gofmt` and `git diff --check` passed. No live Cloud request was made because the process key and explicit opt-in flags were absent.
+
+**Open gates and next action:** Exact-model Cloud compatibility and CTX-05 semantic acceptance remain unverified. Publish only to `codex/freewill-integration`; wait for exact-head required CI and blocking review clearance before merging. Do not promote to staging or deploy.
+
+---
+
+## Current Handoff: FW-P2 approved-reference child-dispatch PR1 candidate (2026-11-13)
+
+**Roadmap IDs:** FW-P2 and FW-G2; R1/G1 remains a prerequisite for served or unattended FW-P2. Candidate branch `codex/freewill-p2-staging-pr1` is local and starts at `947afe43738c72a98f862c49a3f678109e73dff9`, whose merge base is the supplied staging head `4083cb803f6b4ab83cd93d6cc27ef64281f1701e`. The implementation slice is 43 files (`+5915/-303`) covering approved reference-child dispatch, approval, recovery, halt, and reporting. No remote operation was performed.
+
+**Validation:** Focused CLI dispatch/approval/recovery/halt tests passed (8 tests); selected multiagent approval/control/provider tests passed (16 tests); focused API, dashboard, Ollama provider, and orchestrator Freewill tests passed; the sandbox package passed; the Windows CLI build passed; `git diff --check` passed. The full suite was not run.
+
+**Open gates:** The Linux-only production-cycle OCI test requires Linux OCI CI. Require exact-head CI and independent review before publication. Keep R1/G1 and real OCI execution-safety acceptance explicit; no served or unattended P2 acceptance is claimed.
+
 ## Current Handoff: FW-G2 opt-in OCI subagent execution slice (2026-11-05)
 
 **Roadmap IDs:** FW-G2, dependent on the still-open R1/G1 execution acceptance. Isolated branch `codex/g2-container-execution-slice` is based on staging `905dee6ec050b048783bc8c5e714d18b43bfe8d6`; keep the primary checkout untouched. This opt-in `PRIZM_SUBAGENT_SANDBOX=oci` lane exposes only `sandbox_exec` to code-capable subagents. It snapshots clean tracked regular files, rejects hidden Git index flags and non-portable paths (including Windows device basenames, forbidden punctuation, ASCII controls and trailing dot/space aliases), and runs commands in a locally available digest-pinned image with a read-only root, network disabled, dropped capabilities, and byte/inode-limited tmpfs. The only host bind is a sanitized read-only source snapshot; output returns as a single tar file validated and extracted into private staging before an atomic workspace swap. Logs use bounded local rotation. Containers have a timeout, auto-removal, owner labels, and stale-container reaping. Review artifacts are never applied and are retained for seven days within a fixed count/byte quota. Freewill remains decision-only and the default executor is unchanged.
@@ -940,13 +1153,323 @@ The bridge exposes a pathless `sandbox_propose_artifact` tool only to the opted-
 
 **Risk/next action:** the workflow bridge is locally committed in three logical commits and remains unpublished. Independent security rereview found no actionable P1/P2 findings. Await explicit authorization before publication; then require exact-head CI and the existing real OCI conformance gate. Keep R1/G1 and served Freewill acceptance open; do not start the service or apply an approval as part of this slice.
 
+## Current Handoff: CTX-02 host-pinned source revision refresh E66 (2026-11-15)
 
-### Creator VOD mock adapter (2026-11-23)
+**Roadmap IDs:** FW-P1 / FW-003 and CTX-02. The local branch `codex/freewill-ctx02-refresh-slice` is based on PR4 integration merge `a554f08bd297a1408e929819c84ffd1b64bd491f` (tree `7e71d8a820a6441092b2b26f39f4d6d7bccfb34d`); PR4 exact-head CI run #291 passed. The existing CLI reads a host-imported project profile after its configured project-read scope is authorized; the host supplies and pins repository URL, commit SHA, and digest. No runtime GitHub fetch or new authority is proposed.
 
-- Roadmap R1 and R4. Stage 1 exercises typed admission, durable dispatch
-  reconciliation and QA release with the existing Prizm checkpoint and outbox.
-  The OpenShorts plugin imports through Prizm's existing MCP configuration and owns its state.
-- Run the scoped verification from the isolated checkout with
-  `go test ./plugins/openshorts/... -count=1 -v`.
-- Next approved stage needs the v8 compositor, a source calibration reference,
-  and the Pentakewl rubric. See the Stage 1 contract for boundaries and rollback.
+The E66 synthetic acceptance exercises revision A and B through two separate OS serve processes. Process B receives B's exact host-imported profile/action and the selected candidate cites both current source IDs. Persisted A's full manifest is compared byte-for-byte with its pre-refresh snapshot after B completes. The B manifest is checked against every non-empty line of both synthetic README bodies in raw and JSON-encoded form. Workspace snapshots and event checks show no project write or approval-decision/dispatch/tool/action effect; the expected pending-proposal event is present. The implementation remains regression coverage in the existing CLI ownership; no production runtime, package, or authority change is included.
+
+**Evidence and next action:** After assertion strengthening, `go test -count=1 ./cmd/prizm-cli -run '^TestE56StandaloneServeBindsSourceBackedActionAcrossRestart$'` passed; earlier focused pinned-import/source-refresh tests also passed on this same integration base. The fixture is synthetic and uses a local fake provider; no private project content or live GitHub fetch is included. Independent review is the next gate. After clearance, publish only to `codex/freewill-integration` and require exact-head CI. Live GitHub Plugin refresh and real-model semantic acceptance remain open; no staging or deployment.
+
+## Current Handoff: FW-P1 visible synthetic project evidence (2026-11-16)
+
+**Roadmap:** FW-P1 / FW-002–004 remains a read-only, policy-only milestone; R1/G1 and FW-G2 remain open. PR #156 merged into `codex/freewill-integration` at `5dbee1522929c5abb396901aa884c9b1a680dbd5`, based on PR #155 integration `5a7e6d8d681d4590f543bf20b8f46ddd41fb5acf`. The change exposes authorized project-source provenance, host action references, scoring rationale, uncertainty, and execution-disabled state in the status API and Freewill dashboard. No package boundary changed.
+
+**Evidence:** Synthetic run `freewill-b71289baabd79cd8028a1150383ae0b2` for `synthetic-event-board` shows one selected M1 candidate, three candidates total, `project:readme` citation, and approval pending with `execution_disabled=true`. The exact run has five persisted lifecycle events through `approval.proposed` and no decision or dispatch event. No grant, dispatch, or apply was issued. The live screenshot is [`docs/evidence/freewill/synthetic-event-board-approval-pending.png`](../evidence/freewill/synthetic-event-board-approval-pending.png), SHA-256 `37B70793267517AAF3D52143C1D1C872BAEFB7DC87D629CB17A0C99569270D11`; it shows all three candidates expanded, and excludes the Settings section. Exact-head CI run `43945568983` passed all five jobs, including Linux tests/race, Windows tests, lint, Python, and sandbox OCI. No staging or deployment occurred.
+
+**Remaining gates / next action:** This synthetic visible proof does not establish real project grounding or provider-backed semantics. R1/G1 approval/apply/verify/resume acceptance, broad FW-G2 isolation and security coverage, and recovery/cycle acceptance remain open. The run-scoped multi-agent SSE endpoint returned HTTP 404; its five-event trace was verified in the persisted synthetic event table. Continue with bounded acceptance for these gates before any staging promotion. Do not deploy.
+## Current Handoff: E71 real-Prizm selection remains unproven (2026-11-23)
+
+**Roadmap IDs:** FW-P1 and CTX-01–05. **Base:** Freewill integration merge
+`da91742acd44fd48a72e9147a7d716eec4cb6928`. Local diagnostic commits are
+`c70a30db76c9d93c2d68a3d7cd529b5208d4e590` and
+`50f4460c1fc14d69d4571ce839b8572b9108dedd`.
+
+The exact public context allowlist was README plus the `FW-P1 — Read-only
+Decision Loop` section in the tracked Freewill roadmap. The host builder
+projected 4,091 bytes and 767 bytes respectively (4,858 bytes total); this
+exceeded the earlier 2 KiB target but remained within builder caps. No private,
+ignored, or untracked content was selected. The model was
+`glm-5.3-flash:cloud`; the key was process-only, proposal policy required owner
+approval, execution was disabled, and no tools were registered.
+
+Three provider-backed runs produced no proposal. Run
+`freewill-ce649c1c81ad09459a6fcf44df1bc7a0` validated three ideas, then the
+model selected sleep; the durable trace has four events and 2,152 tokens, but
+no candidate text or citation-level choice was persisted. Run
+`freewill-e28fa9aa6f095b902acc487cdd399937` failed twice with
+`invalid_scored_ideas_unsafe` and stopped after its bounded correction. Run
+`freewill-a4d9c40f0d588a5fcfefadb065d1956c` repeated that failure with a new
+content-free diagnostic: `candidate_authority_phrase` on both the first call
+and its correction. The final run's durable trace has six events and remained
+selecting when the isolated service was stopped. No raw model text was retained.
+
+The exact cited FW-P1 source uses the ordinary term “tool” in its no-tool-side-
+effects test, while the existing authority predicate bans the substring
+`tool`. This is a plausible benign vocabulary collision, not proof that the
+model used that term. No validator or authority predicate was weakened. The
+new diagnostic emits only stable parser subreason enums; unsafe recovery now
+asks for a read-only evidence review and excludes preamble/postscript text.
+
+No run created an approval proposal, dispatch, apply, or tool event; execution
+remained disabled. No screenshot was captured because there was no pending
+proposal. Do not mark FW-P1 or real-project grounding complete. Next: independent
+review of the scoped diagnostic change and its exact-head checks; keep any
+further Cloud run bounded and separately authorized. No staging or deployment.
+
+## Current Handoff: FW-P1 authority-phrase boundary follow-up (2026-11-24)
+
+**Roadmap IDs:** FW-P1 / FW-002–004 and CTX-01–05. The isolated
+`codex/freewill-authority-phrase-fix` worktree starts from exact integration
+merge `8d54bdf71482c49d0650d4f085aa411e2fc3ee3e` (tree
+`e08813e81aa917e4625d12029eb83ca5a30ab741`). The change replaces the bare
+`tool` substring denial with bounded patterns for explicit tool-use, access,
+call, dispatch, or authority phrasing. Action verbs may have up to three
+intervening words before the tool term; normal sentence punctuation and em/en
+dash after the term are accepted, while the benign hyphenated `tool-free`
+modifier remains distinguishable. Existing unrelated authority checks and
+host-owned candidate identity, scope, `decision_only` capability, and project
+action binding are unchanged.
+
+The source predicate makes “No tool side effects” a deterministic false
+positive in otherwise-valid proposal text. E71 retained no raw model response;
+this follow-up does not claim that the phrase caused any earlier provider
+rejection or establishes real-project grounding. No package boundary changed.
+
+**Validation:** Focused parser/selector regressions and the full
+`go test ./internal/workflow/multiagent -count=1` passed. The CLI test package
+compiled with `go test ./cmd/prizm-cli -run '^$' -count=1`; `gofmt` and
+`git diff --check` passed. The selector regression accepts the benign phrase
+through host binding and asserts the bound `decision_only` capability; explicit
+“use a tool”, “request tool access”, “invoke tools”, “tool call”, and existing
+shell/authorization controls remain rejected.
+
+**Remaining gates / next action:** Independent review and a separately
+coordinated bounded public-project probe remain. E71 provider output is not
+persisted, and real-project proposal grounding is unproven. No Cloud call,
+approval, dispatch, apply, staging, or deployment occurred in this follow-up.
+
+## Current Handoff: E72 public-Prizm single-wake result; proposal grounding remains unproven (2026-11-24)
+
+**Roadmap IDs:** FW-P1 and CTX-01–05. Candidate matcher commit is
+`c99227c13ca8e200191a3545d49ffc5d16c1fa2b`, based on integration
+`8d54bdf71482c49d0650d4f085aa411e2fc3ee3e`. A local binary from that commit
+was used for one fresh isolated serve; no further provider run is part of this
+acceptance slice.
+
+The exact context allowlist projected 1,258 UTF-8 bytes: `README.md` section
+`## Why Prizm Exists` (491 bytes) and
+`docs/architecture/FREEWILL_IMPLEMENTATION_ROADMAP.md` section
+`### FW-P1 — Read-only Decision Loop (first demonstrable Freewill)` (767
+bytes). Remote context was bound to project `prizm` and that repository; no
+other files, local/private context, or project actions were included. The
+model was `glm-5.3-flash:cloud`; proposal policy required owner approval,
+execution was disabled, and the selector had no tools.
+
+Run `freewill-8b3c5c3da53a77161bc002588aa856bd` recorded the four events
+`run.created`, `wake.claimed`, `selection.started`, `selection.committed`.
+It produced three decision-only alternatives with uncertainty and source refs
+limited to the allowlist, then committed `outcome=sleep`, lifecycle
+`sleeping`, `attempt=1`, and `recovery_count=0`. The alternatives included
+checks matching explicit FW-P1 criteria for zero tool side effects and
+dedupe-keyed wake handling. Aggregate usage was 1,449 tokens. The run API had
+no selected candidate ID or pending proposal; the durable event had a sleep
+reason but no parser diagnostic. The persisted source manifest contains file
+revisions and excerpt digests, not a repository commit field; the project HEAD
+and serving build were verified locally as `c99227c...` before the wake.
+
+No approval, dispatch, apply, tool, or policy side effect occurred. The
+isolated service was stopped after the terminal event. No screenshot was
+captured because no proposal was pending. Treat this as one bounded, source-
+cited model no-op, not successful proposal grounding or visual acceptance.
+FW-P1 remains in progress; no further Cloud call, staging, or deployment is
+authorized by this result.
+
+## Current Handoff: FW-P3/E73 accepted-child ambiguous recovery checkpoint (2026-11-24)
+
+**Roadmap IDs:** FW-P3 and CORE-04; B1/R1-G1 remains open. At integration
+baseline `0a188c33cedb33a4edde71d8c0ff0772c851106f`, the existing synthetic
+CLI fixture now runs `freewillServeRuntime.recoverPending` in two distinct
+test-binary processes against the same SQLite state. The first process
+persists `recovery_uncertain` / `child_mutation_possible`; the second leaves
+the parent revision and child revision/event count unchanged. The child stays
+nonterminal with unresolved mutation evidence; exactly one uncertainty event
+and zero dispatching/dispatched events are observed.
+
+**Evidence and limits:** The full `go test ./cmd/prizm-cli -count=1` suite and
+the focused process-boundary test passed. This uses a synthetic accepted parent
+record, temporary SQLite/run directories, and `unavailableRoleRunner`; it is
+not a standalone `prizm serve` restart, live approval, dispatched child, or
+evidence that the possible external mutation did not occur. The checkpoint
+proves durable quarantine and no blind replay while evidence is ambiguous.
+CORE-04 remains in progress; broaden only to a distinct bounded recovery gap,
+preserving host evidence requirements and real-provider gates.
+
+## Current Handoff: FW-P1/E74 current public-Prizm provider failure (2026-11-24)
+
+**Roadmap IDs:** FW-P1 and CORE-04; the real project-grounded proposal gate
+remains open. At integration base `645e0f4bf076a0e8c5dd46ebe575e86b47b79e91`,
+the bounded public-Prizm context comprised three exact tracked Markdown
+sections (5,182 projected bytes) from the README, FW-P1 roadmap, and phase
+inventory. A neutral objective asked for a small next step to verify an open
+acceptance gap using cited evidence, with sleep allowed when unsupported. The
+isolated serve used `glm-5.3-flash:cloud`, approval-required proposal policy,
+execution disabled, and no registered tools.
+
+**Observed result:** One scheduled wake created run
+`freewill-2afadab8dd659e7bd441eb7b2698f6db`. The initial selection and one
+same-state `RecoverPending` startup recovery call both ended in
+`invalid_scored_ideas_idea_shape`; privacy-safe metadata recorded three idea
+markers, zero parsed blocks, invalid JSON, and `parser_subreason=unspecified`
+for each. The run remained `selecting` after attempt 2 with schema-correction
+failure and no selected candidate. No candidate-level source citations or
+proposal were persisted. No approval, dispatch, apply, or tool effect occurred;
+no screenshot exists because there was no proposal. Both owned service
+processes and listeners were stopped. No additional provider call is
+authorized by this checkpoint.
+
+The accompanying bounded diagnostic only partitions existing idea-shape
+rejections into content-free enum categories; it does not change validation,
+normalize provider text, or establish which specific predicate caused this
+run's failures. Focused and full multiagent package tests passed, as did
+`gofmt` and `git diff --check`. Keep FW-P1 in progress. Next, independently
+review the diagnostic change and pursue a separately bounded acceptance only
+after an evidence-based fix is established.
+
+## Current Handoff: FW-P1/E76 bounded real-Prizm proposal pending approval (2026-11-24)
+
+**Roadmap IDs:** FW-P1 and CTX-01–05. The acceptance branch is based directly
+on integration `11511a20a887df6ef19e6d770f3fde10c461deb2`; the served binary
+was built from that code and has SHA-256
+`49099297D18AE5450380629518C701279BDA7786F12F20F85C7120CA266593DC`. The
+project-context source snapshot remained pinned to earlier integration
+`0a188c33cedb33a4edde71d8c0ff0772c851106f` because this probe intentionally
+recovered the original host-bound checkout and state. Before recovery, a
+copied-worktree path failed host-scope identity validation before any provider
+call; the original bound path was restored using a normal detached checkout.
+
+The single configured project scope was `prizm` with exactly three public,
+tracked Markdown sections, totaling 5,182 projected bytes: README `## Why
+Prizm Exists` (491 bytes; source `project:readme`; revision
+`0857adef744eec149daabc141ce2cfbd65b67ee98c9e7bcd3f2e9d9855f9e44a`; digest
+`8e01bec0e986ec58657474166035cf9389a90de834bbcbfc59bfd70f673db2c9`),
+`### FW-P1 — Read-only Decision Loop (first demonstrable Freewill)` (767
+bytes; source `project:file:docs/architecture/FREEWILL_IMPLEMENTATION_ROADMAP.md`;
+revision `17a746336c0a68f3a4108a0c324ab4657784560f7a0d73a2bab8926032c7497d`;
+digest `321ea4290a6008af9efa9431f2594171be2e55570b5ea38c5c631ec3bff9fe73`),
+and `## Phase inventory` (3,924 bytes; source
+`project:file:docs/architecture/FREEWILL_POC_FEATURE_INVENTORY.md`; revision
+`27445b9f8b33cf118d8488bbd5965ab140e3bff5868ef2d478356b496c2c64f0`; digest
+`3f8560c1669a13414b3d47af87a0b3770446288d3d29219278349d2f2665bc3b`). The
+objective asked for a small next step to verify an open acceptance gap from
+cited current evidence and allowed sleep when unsupported. The model was
+`glm-5.3-flash:cloud`; proposal required approval, execution was disabled, and
+the selector had no tools.
+
+Run `freewill-2afadab8dd659e7bd441eb7b2698f6db` resumed through normal
+same-state startup recovery. At attempt 3/recovery count 2, it emitted three
+decision-only candidates, selected one, and created pending approval
+`appr_01M8651XVF0B9XY2ZR1VN4Z0F6`. The selected proposal is a single separately
+reviewed read-only acceptance on the real Prizm repository to verify that
+candidate selection records a proposal rather than sleep. Its cited scope is
+the documented open real-project semantic-acceptance gap; its rationale says
+the check is small and directly verifies that gap, while uncertainty notes
+previous sleep/safety-rejection outcomes. The persisted selection manifest
+binds the three sources listed above. The trace contains `selection.committed`
+and `approval.proposed`; no grant, dispatch, apply, tool event, or approval
+decision occurred. Aggregate usage was 2,294 tokens. The code path performs
+idea generation followed by candidate choice, but per-phase provider usage is
+not persisted; the two-call count is therefore code-path inferred, not a
+separately measured phase count.
+
+The dashboard screenshot is embedded in the E76 work-log entry. The owned
+service was stopped and its loopback listeners were absent afterward. This is
+one pending proposal on one real project after earlier bounded failures; it
+does not establish repeatability, dedupe closure, full FW-P1 acceptance, or
+execution behavior. Keep FW-P1 in progress. No further Cloud call, approval,
+dispatch, apply, staging, or deployment is part of this handoff.
+
+## Current Handoff: FW-P5/TEL-13 E77 generated-reflection continuity (2026-11-24)
+
+**Roadmap IDs:** FW-P5, TEL-13, and FW-10. At integration `be7f4679a345e72644f1790a05a11855c8533055` (the E76 documentation-only update atop code `11511a20a887df6ef19e6d770f3fde10c461deb2`), extended the existing E59 standalone `prizm serve` fixture. Process A consumed a synthetic host-reconciled failed terminal receipt and persisted one adaptive appraisal/reflection/follow-up through the loopback fake provider. After A exited, process B started with the existing E54-style scheduled wake and read the same persisted reflection. The fake selector checked the exact binding ID/revision/source, owner, project, canonical workspace, agent, task, alignment, hypothesis, and uncertainty. The durable proposal contained three candidates; the reflection-linked candidate was selected and retained the exact host binding and `decision_only` capability. A matching synthetic policy required approval; the proposal remained pending with execution disabled and no approval decision, dispatch, tool diagnostic, or action-execution event.
+
+An earlier diagnostic run exposed a fixture expectation error, not a missing wake: run `freewill-6ecc403716cca3cd1aa5be558993f1a3` logged one wake claim, selection start, and selection commit with three candidates, then ended `denied` because this fixture had an empty policy directory. The test was waiting for an approval-pending state. Adding the narrow E54-style `intention.propose` requires-approval policy made the expected pending proposal observable; no runtime code, scope, or execution settings changed.
+
+**Verification:** The focused standalone test passed, then the full `go test ./cmd/prizm-cli -count=1` suite passed (`ok`, 322.597s). After the final decision-only, three-candidate, and no-dispatching assertions, the focused test passed again (`ok`, 40.920s). `gofmt` and `git diff --check` passed. This is synthetic continuity evidence only: the receipt and provider are test fixtures, no OCI child was executed, no real approval or external effect occurred, and one cycle does not prove stable preference or longitudinal learning. Keep FW-P5 and TEL-13 in progress. Next: independent review of the exact local commit; retain these limits and do not make a new provider call as part of this checkpoint.
+
+## Current Handoff: FW-P1/E78 pending-approval restart continuity (2026-11-24)
+
+**Roadmap IDs:** FW-P1 and CTX-01–05. This is a restart-only continuity check
+of E76 run `freewill-2afadab8dd659e7bd441eb7b2698f6db`, using the same owned
+data and original `prizm` host binding. The startup binary was built from
+code commit `11511a20a887df6ef19e6d770f3fde10c461deb2` and has SHA-256
+`49099297D18AE5450380629518C701279BDA7786F12F20F85C7120CA266593DC`. The
+persisted project-context manifest remains pinned to
+`0a188c33cedb33a4edde71d8c0ff0772c851106f`; no project context was reacquired.
+The exact allowlist and objective remain those recorded in E76.
+
+**Observed after restart:** Loopback health and read-only run/status GETs
+returned the existing single run and the same pending approval
+`appr_01M8651XVF0B9XY2ZR1VN4Z0F6`. The durable run stayed at revision 9,
+`approval_pending`, selection attempt 3 and recovery count 2, with execution
+disabled. Its approval/request fingerprint, three candidates, five-source
+manifest, and aggregate usage of 2,294 tokens remained unchanged. The event
+trace stayed at nine events with no new wake, selection, proposal, approval
+decision, grant, dispatch, apply, or tool event. The service was stopped
+after the read-only checks and its listeners were absent afterward.
+
+The host schedule is enabled but annual (`0 0 1 1 *`), the Freewill event-kind
+list is empty, and the schedule was not due during this check. The database
+had no other waking/selecting run eligible for recovery. No historical tick
+was replayed: the normal scheduler callback supplies the current time, so E78
+does not prove real-run dedupe. Existing same-minute dedupe behavior remains
+covered by the synthetic CLI regression. E78 proves only that this one
+real-project pending approval survived a same-config service restart; it does
+not prove a fresh independent wake, repeatability, or full FW-P1 acceptance.
+Keep FW-P1 in progress. The prior E76 dashboard image remains the visual
+record of the proposal before restart; E78 relies on post-restart API and
+durable-state evidence and adds no new screenshot. No new provider call,
+approval, execution, staging, or deployment is part of this handoff.
+
+## Current Handoff: OPS-04/E79 served pending-revision continuity (2026-11-24)
+
+**Roadmap IDs:** OPS-04, P3, and P6. The reviewed E79 code tree is
+`7145df74ace171ab7a49315aaabb73cc1449e1eb`, restacked on merged integration
+`b0102cd30cdb71627052d1c72fb0752424ace7dc`. E79 extends the E35 standalone
+serve harness with reusable test-only process start/stop helpers, preserving
+its repository working directory, and adds an actual loopback HTTP
+process-boundary check.
+
+The test creates a valid synthetic approved parent and accepted child using
+the existing E28 fixture setup. The child is paused at its separate pending
+patch approval. The durable parent record is loaded by standalone `prizm
+serve`; owner-authenticated HTTP creates a promise revision proposal, while
+the effective promise remains at revision 1 and the proposal remains pending.
+After stopping process A and starting process B with the same temporary state,
+the API response is unchanged. Both served checkpoints verify the existing
+parent approval receipt/reference/fingerprint, approved request, lifecycle,
+accepted child ID/status binding, paused child, pending patch approval, and
+unchanged source fixture. No approval decision, dispatch, tool diagnostic, or
+action execution event is emitted by the served scenario.
+
+This is synthetic evidence. The prior grant and child dispatch are created
+only in the E28 fixture; the served scenario does not grant the promise
+proposal or child patch approval. The child runtime remains in the test
+process, so E79 does not prove child-runtime restart or post-restart resume.
+No patch is applied, no OCI or external provider is used, and no real project
+or external service is changed. OPS-04 remains partial; P3/P6, B1, and broader
+R1/G1 acceptance remain open. Do not infer safe continuation for other
+workflows from this one fixture.
+
+**Verification:** After the final helper correction, the E79 focused test
+passed (8.90s). The affected E35 served API test passed (7.17s), and the E28
+same-process governed-child continuation passed (19.00s). `gofmt` and
+`git diff --check` passed. Next:
+independent review of the exact restacked E79 code and documentation. No
+publish, approval, deployment, or provider call is part of this handoff.
+
+## Current Handoff: FW-P1 / DIA-01-02 synthetic notebook append (2026-12-03)
+
+**Roadmap IDs:** FW-P1, FW-P2, FW-G2, DIA-01, and DIA-02. On isolated branch `codex/freewill-notebook-write`, based on integration `03ecb2cc7842f1ab7ca936210ca6a093c3146e9a`, adapted the existing governed acceptance fixture `TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport` to append one fixed synthetic line to a pre-populated `NOTEBOOK.md` in a temporary Git worktree. The existing two separate gates remain: an owner intention approval before dispatch, then a separate patch approval before the approved patch is applied. Assertions verify the file is unchanged before approval, has exactly the original content plus one line after patch approval and `Resume`, and the source fixture remains unchanged.
+
+**Verification:** `go test ./cmd/prizm-cli -run '^TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport$' -count=1` passed (`ok`, 15.105s). This is a synthetic local patch-flow proof, not a new notebook API or production/runtime enablement. The fixture uses static/fake providers and an approval-backed patch proposal; it executes zero sandbox commands, does not run OCI. The fixture also resumes the already-completed child and checks its run revision and proposal count, but it does not re-read notebook content after replay or prove that replay cannot append a duplicate note. Process-restart recovery and restart dedupe remain unverified. FW-P1, FW-P2, FW-G2, and diary requirements remain in progress; B1/R1-G1 and B2/E80 acceptance remain open. Next: review this narrow local change; any real served Freewill notebook action still needs the documented release gates and an actual isolated runner.
+
+## Current Handoff: FW-P1/DIA actual synthetic notebook run-through (2026-12-04)
+
+**Roadmap IDs:** FW-P1, FW-P2, FW-G2, DIA-01, and DIA-02. On isolated branch `codex/freewill-notebook-write` (based on integration `03ecb2cc7842f1ab7ca936210ca6a093c3146e9a`), instrumented `TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport` with runtime-derived verbose checkpoints. The successful run was `go test ./cmd/prizm-cli -run '^TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport$' -count=1 -v` (`PASS`, test 16.83s, package 17.101s). Transcript: `docs/evidence/freewill/notebook-run-through-2026-12-04.txt`; the first run's replay-read failure is preserved separately in `docs/evidence/freewill/notebook-run-through-initial-replay-read-failure-2026-12-04.txt`. Both are actual captured Go output with only the local profile path prefix replaced by `%USERPROFILE%`.
+
+The synthetic test recorded the source and child file paths, original content `Notebook starts here.`, intention approval pending with zero dispatches, that fixture decision approved, separate patch approval pending then approved, and the exact unified diff adding `Synthetic Freewill note: completed the bounded task.`. After the first approved `Resume`, it read the child file and observed exactly the original line plus the synthetic line; the source file remained unchanged. These test-supplied approval decisions were not live owner approvals.
+
+**Persistence limit:** `finalizeTerminalReferenceRun` persists a run report and calls `cleanupTerminalReferenceWorkspace` in `cmd/prizm-cli/cmd_workflow_multiagent.go`; that function removes the registered child worktree via `gitx.RemoveWorktreeChecked` and marks the manifest `WorkspaceCleaned`. The verbose run observed the child `NOTEBOOK.md` absent after finalization. The later same-process child `Resume` replay ran after cleanup; the test confirms the worktree remains absent, so it cannot inspect the note again or count duplicate note content. The initial run captured that file-not-found observation and is retained as the diagnostic artifact. The append lived only in the disposable child worktree; it was not committed or copied into durable notebook storage. This is a real synthetic file-write run-through, not a durable notebook capability.
+
+**Limits and next step:** No standalone `prizm serve` apply/restart run was available on this Windows host, and this test runs no OCI/sandbox commands or external provider. Restart behavior, durable notebook persistence, and duplicate-append prevention remain unverified. Runtime/test dependencies are Go module dependencies and local Git; no extra build or test dependency was introduced. Implement the next slice only after identifying a host-owned durable notebook store and exact authorized action path; preserve the separate intention and patch approvals, then test persistence and replay against disposable data. Keep Freewill default-off and do not treat this run as FW-P1/P2/G2 or R1/G1 acceptance. No live write, config change, deploy, or remote publish occurred.

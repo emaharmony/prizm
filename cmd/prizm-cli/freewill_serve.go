@@ -450,6 +450,13 @@ func openFreewillServeRuntime(cfg *orchestrator.Config, providers *provider.Prov
 			AgentID:                selectorAgent.ID, Scope: freewill.Scope{ProjectID: freewillCfg.ProjectID, Workspace: projectPath},
 			Objective: freewillCfg.Objective, StrategyID: freewillCfg.StrategyVariantID, StrategyVersion: freewillCfg.StrategyVariantVersion, ExpectedPatchSHA256: freewillCfg.StrategyVariantPatchSHA256,
 			Owner: "prizm-freewill-scheduler", LeaseFor: 2 * time.Minute, OperatorControl: control,
+			QuietHours: func() *freewill.QuietHoursConfig {
+				if !freewillCfg.QuietHoursEnabled {
+					return nil
+				}
+				return &freewill.QuietHoursConfig{Enabled: true, JournalPath: resolvedQuietHoursJournalPath(projectPath, freewillCfg.QuietHoursJournalPath)}
+			}(),
+			QuietHoursJournalCapture: maybeCaptureQuietHoursJournal(freewillCfg.QuietHoursEnabled, chatProvider, model, selectorAgent.ID, resolvedQuietHoursJournalPath(projectPath, freewillCfg.QuietHoursJournalPath)),
 			ProjectContext: func(ctx context.Context) (freewill.ProjectContextSnapshot, error) {
 				var snapshot freewill.ProjectContextSnapshot
 				if !projectReadAuthorized {
