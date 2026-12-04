@@ -769,16 +769,18 @@ func executeServe(args []string) {
 
 	// V77: Memory extraction subscriber — consumes prizm.memory.extract.requested events
 	// and runs the gate → extract → store pipeline to persist memories.
+	// memCfg mirrors the store-resolution above: top-level memory: is authoritative,
+	// prizm.memory: is the fallback (mixed nesting must not split store vs gate config).
 	if natsConn != nil && memoryStore != nil {
-		gateModels := []string{"qwen3.5:4b"} // default fallback
-		if len(cfg.Prizm.Memory.ModelFallbackChain) > 0 {
-			gateModels = cfg.Prizm.Memory.ModelFallbackChain
-		} else if cfg.Prizm.Memory.GateModel != "" {
-			gateModels = []string{cfg.Prizm.Memory.GateModel}
+		gateModels := []string{"nemotron-3-nano:4b"} // default fallback (qwen3.5:4b retired 12/3)
+		if len(memCfg.ModelFallbackChain) > 0 {
+			gateModels = memCfg.ModelFallbackChain
+		} else if memCfg.GateModel != "" {
+			gateModels = []string{memCfg.GateModel}
 		}
 		ollamaURL := "http://localhost:11434"
-		if cfg.Prizm.Memory.OllamaURL != "" {
-			ollamaURL = cfg.Prizm.Memory.OllamaURL
+		if memCfg.OllamaURL != "" {
+			ollamaURL = memCfg.OllamaURL
 		} else if cfg.Prizm.ContextCompression != nil && cfg.Prizm.ContextCompression.OllamaURL != "" {
 			ollamaURL = cfg.Prizm.ContextCompression.OllamaURL
 		}
