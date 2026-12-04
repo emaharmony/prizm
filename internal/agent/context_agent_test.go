@@ -21,8 +21,8 @@ func TestNewContextAgent(t *testing.T) {
 	if ca.workspaceRoot != tmpDir {
 		t.Errorf("expected workspaceRoot %s, got %s", tmpDir, ca.workspaceRoot)
 	}
-	if ca.model != "deepseek-v4-flash:cloud" {
-		t.Errorf("expected model deepseek-v4-flash:cloud, got %s", ca.model)
+	if ca.model != "glm-5.3-flash:cloud" {
+		t.Errorf("expected model glm-5.3-flash:cloud, got %s", ca.model)
 	}
 	if ca.ollamaURL != "http://localhost:11434" {
 		t.Errorf("expected ollama URL http://localhost:11434, got %s", ca.ollamaURL)
@@ -217,8 +217,8 @@ func TestCompressionConfig_Defaults(t *testing.T) {
 	if !cfg.Enabled {
 		t.Error("expected compression enabled by default")
 	}
-	if cfg.Model != "deepseek-v4-flash:cloud" {
-		t.Errorf("expected default model deepseek-v4-flash:cloud, got %s", cfg.Model)
+	if cfg.Model != "glm-5.3-flash:cloud" {
+		t.Errorf("expected default model glm-5.3-flash:cloud, got %s", cfg.Model)
 	}
 	if cfg.MaxContext != 400 {
 		t.Errorf("expected max context 400, got %d", cfg.MaxContext)

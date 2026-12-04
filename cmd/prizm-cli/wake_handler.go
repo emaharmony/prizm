@@ -8,6 +8,8 @@
 //   - daily_review: Review state, check for stale tasks, summarize progress
 //   - memory_consolidation: Trigger Remembrance dream cycle
 //   - check_prs: Check for open PRs and notify
+//   - workflow_health_check: Deterministic audit of serve log / scheduler /
+//     binary freshness; reports new error signatures to sys-manager
 package main
 
 import (
@@ -178,6 +180,14 @@ Be thorough, proactive, and fast. START WITH A TOOL CALL, not prose.`,
 		MaxTokens: 0,
 		SkipLLM:   true, // pure gh API scan + state compare, zero tokens
 	},
+	"workflow_health_check": {
+		Prompt:    ``, // unused: direct action, no LLM
+		// Fallback ping target; override per-deployment via the job payload:
+		//   payload: { action: workflow_health_check, channel: "<discord-id>" }
+		ChannelID: "1526378127528427602",
+		MaxTokens: 0,
+		SkipLLM:   true, // deterministic log/state audit, zero tokens
+	},
 	"review_improvements": {
 		Prompt: `You are reviewing active improvement proposals.
 
@@ -307,6 +317,13 @@ func (wh *WakeHandler) Start() error {
 		return fmt.Errorf("subscribe to prizm.workflow.start: %w", err)
 	}
 	log.Printf("[WAKE] subscribed to prizm.workflow.start")
+
+	// Event-driven health checks: run the workflow audit when agent
+	// executions end (completion or failure). Trigger is config-gated:
+	// prizm.wake_actions.workflow_health_check.trigger = event|both.
+	if err := wh.subscribeRunEndHealth(); err != nil {
+		log.Printf("[WAKE] WARN run-end health trigger unavailable: %v", err)
+	}
 
 	return nil
 }
@@ -561,6 +578,14 @@ func (wh *WakeHandler) handleScheduledEvent(msg *nats.Msg) {
 			Prompt:    fmt.Sprintf("You received a scheduled event with action %q. Check your state and report anything that needs attention.", action),
 			ChannelID: "1491622863118008431", // scheduled-reports destination
 			MaxTokens: 0,
+		}
+	}
+
+	// Config-first ping destination. See resolveWakeChannel for precedence.
+	actionDef.ChannelID = resolveWakeChannel(wh.cfg, action, actionDef.ChannelID, payload)
+	if actionDef.ChannelID != "" {
+		if ch, _ := payload["channel"].(string); ch != "" {
+			log.Printf("[WAKE] action %q ping channel overridden by payload: %s", action, ch)
 		}
 	}
 
@@ -895,6 +920,23 @@ You can create branches, commit changes, push to remote, and open PRs. You are n
 	log.Printf("[WAKE] completed action %q (tokens: prompt=%d, completion=%d)", action, promptTokens, completionTokens)
 }
 
+
+// resolveWakeChannel determines the ping destination for a wake action.
+// Precedence (highest wins):
+//  1. `channel` key in the scheduler job payload (per-invocation)
+//  2. prizm.wake_actions.<action>.channel in config (per-deployment)
+//  3. the wakeAction code default (legacy fallback)
+func resolveWakeChannel(cfg *orchestrator.Config, action, fallback string, payload map[string]any) string {
+	if ch, _ := payload["channel"].(string); ch != "" {
+		return ch
+	}
+	if cfg != nil && cfg.Prizm.WakeActions != nil {
+		if wc, ok := cfg.Prizm.WakeActions[action]; ok && wc.Channel != "" {
+			return wc.Channel
+		}
+	}
+	return fallback
+}
 // handleDirectAction processes actions that don't need LLM inference.
 // Currently only supports check_prs, which runs gh pr list directly.
 func (wh *WakeHandler) handleDirectAction(action string, actionDef wakeAction, firedAt string) {
@@ -905,6 +947,8 @@ func (wh *WakeHandler) handleDirectAction(action string, actionDef wakeAction, f
 		resultContent = wh.checkPRStatus()
 	case "pr_comment_watch":
 		resultContent = wh.watchPRComments()
+	case "workflow_health_check":
+		resultContent = wh.workflowHealthCheck()
 	case "factory_status_digest":
 		resultContent = wh.factoryStatusDigest()
 	case "status_report":

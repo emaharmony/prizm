@@ -273,7 +273,37 @@ type PrizmConfig struct {
 	// "full" (default) = all context files loaded into system prompt.
 	// "open_book" = only file summaries/index loaded; model uses read_file on demand.
 	ContextMode string `yaml:"context_mode"`
+
+	// WakeActions overrides wake-handler action settings by action key
+	// (e.g. workflow_health_check, check_prs, pr_comment_watch). Currently
+	// supported per action:
+	//   channel: "<discord-channel-id>"  — ping destination override
+	// knownActions code defaults are fallbacks only; everything user-facing
+	// should be configurable here or in the job payload.
+	WakeActions map[string]WakeActionConfig `yaml:"wake_actions"`
 }
+
+// WakeActionConfig carries per-action overrides for the wake handler.
+type WakeActionConfig struct {
+	// Channel is the Discord channel pings/results are sent to.
+	Channel string `yaml:"channel"`
+
+	// Trigger controls when the action runs:
+	//   "cron"  (default) — scheduler event only (prizm.task.scheduled)
+	//   "event"           — run-end events only (every agent run completion/failure)
+	//   "both"            — scheduled fires AND run-end events
+	// Only applies to actions that support event triggers (workflow_health_check).
+	Trigger string `yaml:"trigger"`
+}
+
+// WakeTriggerMode enumerates valid WakeActionConfig.Trigger values.
+type WakeTriggerMode string
+
+const (
+	WakeTriggerCron  WakeTriggerMode = "cron"
+	WakeTriggerEvent WakeTriggerMode = "event"
+	WakeTriggerBoth  WakeTriggerMode = "both"
+)
 
 // APIServerConfig configures HTTP API authentication and CORS.
 type APIServerConfig struct {
@@ -1092,7 +1122,7 @@ func DefaultConfig() *Config {
 			StorePath:          "memory",
 			GateModel:          "nemotron-3-nano:4b",
 			ExtractModel:       "nemotron-3-nano:4b",
-			ModelFallbackChain: []string{"nemotron-3-nano:4b", "qwen3.5:4b"},
+			ModelFallbackChain: []string{"nemotron-3-nano:4b"}, // qwen3.5:4b retired from Ollama registry 12/3 (health check caught 404s)
 			OllamaURL:          "http://localhost:11434",
 			AutoCapture:        true,
 			MinImportance:      0.5,
