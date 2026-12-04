@@ -38,6 +38,9 @@ func TestE79ServedPendingPromiseRevisionPreservesApprovedChildAcrossRestart(t *t
 		t.Fatal(err)
 	}
 	workspace := newFreewillDispatchTestRepo(t)
+	if resolved, resolveErr := filepath.EvalSymlinks(workspace); resolveErr == nil {
+		workspace = resolved // macOS /var vs /private/var: keep the fixture on its canonical path
+	}
 	if err = os.WriteFile(filepath.Join(workspace, "base.txt"), []byte("base\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +203,7 @@ func seedE79ApprovedParent(t *testing.T, ctx context.Context, root, workspace st
 		t.Fatal(err)
 	}
 	if approved.Freewill.ApprovalReceipt == nil || approved.Freewill.ApprovalReceipt.Decision != multiagent.FreewillApprovalGranted || approved.Freewill.ExecutionDispatch == nil || approved.Freewill.ExecutionDispatch.Status != "accepted" {
-		t.Fatalf("synthetic prior approval was not validly accepted: %#v", approved.Freewill)
+		t.Fatalf("synthetic prior approval was not validly accepted: startError=%q starts=%d freewill=%#v", dispatcher.startError, dispatcher.starts, approved.Freewill)
 	}
 	childID := approved.Freewill.ExecutionDispatch.ChildRunID
 	pendingChild, err := childApprovals.List(childID)

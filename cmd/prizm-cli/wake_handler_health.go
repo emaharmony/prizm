@@ -111,10 +111,6 @@ var healthLogErrorRe = regexp.MustCompile(
 	`(?i)(\[ERROR\]|panic:|FATAL|\[WAKE\] WARN|model compression failed|ollama returned status 4\d\d|was retired|workflow\.start rejected|subagent.*failed|handoff.*failed|outbox.*fail)`,
 )
 
-// healthRetiredModelRe matches lines naming models known to be retired by the
-// Ollama registry (checked against the dead-model list below).
-var healthRetiredModelRe = regexp.MustCompile(`(?i)(deepseek-v4-flash:0731[^\)]*retired[^)]*\)|was retired on [^)]*\))`)
-
 // healthDeadModels are model IDs that no longer resolve on the configured
 // Ollama host. Lines referencing these at runtime indicate config drift.
 var healthDeadModels = []string{

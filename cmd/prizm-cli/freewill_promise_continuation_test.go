@@ -69,6 +69,9 @@ func TestE28PendingPromiseRevisionPreservesAuthorizedGovernedWork(t *testing.T) 
 	ctx := context.Background()
 	root := t.TempDir()
 	workspace := newFreewillDispatchTestRepo(t)
+	if resolved, err := filepath.EvalSymlinks(workspace); err == nil {
+		workspace = resolved // macOS /var vs /private/var: keep every assertion on the canonical path
+	}
 	if err := os.WriteFile(filepath.Join(workspace, "base.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +128,7 @@ func TestE28PendingPromiseRevisionPreservesAuthorizedGovernedWork(t *testing.T) 
 	}
 	if approved.Freewill.ApprovalReceipt == nil || approved.Freewill.ApprovalReceipt.Decision != multiagent.FreewillApprovalGranted ||
 		approved.Freewill.ExecutionDispatch == nil || approved.Freewill.ExecutionDispatch.Status != "accepted" || dispatcher.starts != 1 || dispatcher.runtime == nil {
-		t.Fatalf("work was not governed and accepted: %#v", approved.Freewill)
+		t.Fatalf("work was not governed and accepted: startError=%q starts=%d freewill=%#v", dispatcher.startError, dispatcher.starts, approved.Freewill)
 	}
 	childID := approved.Freewill.ExecutionDispatch.ChildRunID
 	childPending, err := childApprovals.List(childID)
