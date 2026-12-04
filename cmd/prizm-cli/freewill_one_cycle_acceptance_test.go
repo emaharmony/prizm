@@ -53,7 +53,7 @@ func (r *oneCycleRoleRunner) RunRole(ctx context.Context, request multiagent.Rol
 		result.Outcome = multiagent.OutcomePlanReady
 	case multiagent.RoleDeveloper:
 		result.Outcome = multiagent.OutcomeImplementationReady
-		result.OutgoingHandoff = &multiagent.HandoffDraft{Objective: "Apply the approved synthetic patch", Reason: "The bounded implementation is ready."}
+		result.OutgoingHandoff = &multiagent.HandoffDraft{Objective: "Append the approved synthetic notebook entry", Reason: "The bounded implementation is ready."}
 		if r.proposalCalls != 0 {
 			return result, nil
 		}
@@ -105,8 +105,8 @@ func (r *oneCycleRoleRunner) RunRole(ctx context.Context, request multiagent.Rol
 }
 
 func (r *oneCycleRoleRunner) ValidateApprovedRole(_ context.Context, _ multiagent.RoleRunRequest, result multiagent.RoleRunResult) (multiagent.RoleRunResult, error) {
-	data, err := os.ReadFile(filepath.Join(r.workspace, "base.txt"))
-	if err != nil || strings.ReplaceAll(string(data), "\r\n", "\n") != "changed\n" {
+	data, err := os.ReadFile(filepath.Join(r.workspace, "NOTEBOOK.md"))
+	if err != nil || strings.ReplaceAll(string(data), "\r\n", "\n") != "Notebook starts here.\nSynthetic Freewill note: completed the bounded task.\n" {
 		return result, errors.Join(errors.New("approved patch was not present at validation boundary"), err)
 	}
 	result.Metadata.ValidationStatus = "passed"
@@ -173,7 +173,7 @@ func (d *oneCycleChildDispatcher) Start(ctx context.Context, request multiagent.
 	if err != nil {
 		return multiagent.FreewillExecutionResult{}, err
 	}
-	patch := "diff --git a/base.txt b/base.txt\n--- a/base.txt\n+++ b/base.txt\n@@ -1 +1 @@\n-base\n+changed\n"
+	patch := "diff --git a/NOTEBOOK.md b/NOTEBOOK.md\n--- a/NOTEBOOK.md\n+++ b/NOTEBOOK.md\n@@ -1 +1,2 @@\n Notebook starts here.\n+Synthetic Freewill note: completed the bounded task.\n"
 	digest := sha256.Sum256([]byte("one-cycle-synthetic-artifact"))
 	artifact := filepath.Join(d.runDir, request.RunID, "synthetic.zip")
 	if err := os.WriteFile(artifact, []byte("synthetic artifact"), 0o600); err != nil {
@@ -205,16 +205,17 @@ func (d *oneCycleChildDispatcher) Start(ctx context.Context, request multiagent.
 
 func TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport(t *testing.T) {
 	ctx := context.Background()
+	t.Log("NOTEBOOK_EVIDENCE mode=synthetic disposable local fixture; approval decisions are test inputs, not live owner approvals")
 	root := t.TempDir()
 	runsDir := filepath.Join(root, "runs")
 	if err := os.MkdirAll(runsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	source := newFreewillDispatchTestRepo(t)
-	if err := os.WriteFile(filepath.Join(source, "base.txt"), []byte("base\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(source, "NOTEBOOK.md"), []byte("Notebook starts here.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gitx.RunCommand(ctx, source, "", "git", "add", "base.txt"); err != nil {
+	if _, err := gitx.RunCommand(ctx, source, "", "git", "add", "NOTEBOOK.md"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gitx.RunCommand(ctx, source, "", "git", "commit", "-m", "add synthetic target"); err != nil {
@@ -245,9 +246,9 @@ func TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport(t *testing
 		t.Fatal(err)
 	}
 	scope := freewill.Scope{ProjectID: "synthetic-project", Workspace: source}
-	selection := freewill.Selection{ChoiceID: "candidate-1", ReasonSummary: "A single bounded synthetic patch is the best scoped task.",
+	selection := freewill.Selection{ChoiceID: "candidate-1", ReasonSummary: "A single bounded synthetic notebook append is the best scoped task.",
 		Candidates: []freewill.CandidateIntention{
-			{CandidateID: "candidate-1", Score: 90, ScoreFactors: []string{"scope_fit"}, ScoreRationale: "A tiny isolated file change is in scope.", Request: freewill.IntentionRequest{RequestID: "request-1", AgentID: "synthetic-agent", Origin: freewill.OriginAgent, CandidateSource: freewill.SourceNew, Title: "Change one fixture", Goal: "Change base.txt to changed", ReasonSummary: "The patch is one line and bounded.", RequestedCapabilities: []string{"code"}, Scope: scope, IdempotencyKey: "intent-1", CorrelationID: "intent-correlation-1"}},
+			{CandidateID: "candidate-1", Score: 90, ScoreFactors: []string{"scope_fit"}, ScoreRationale: "A single append to the private synthetic notebook is in scope.", Request: freewill.IntentionRequest{RequestID: "request-1", AgentID: "synthetic-agent", Origin: freewill.OriginAgent, CandidateSource: freewill.SourceNew, Title: "Append one synthetic notebook entry", Goal: "Append one exact entry to NOTEBOOK.md", ReasonSummary: "The patch appends one fixed synthetic line and is bounded.", RequestedCapabilities: []string{"code"}, Scope: scope, IdempotencyKey: "intent-1", CorrelationID: "intent-correlation-1"}},
 			{CandidateID: "candidate-2", Score: 70, ScoreFactors: []string{"feasibility"}, ScoreRationale: "A secondary bounded synthetic task.", Request: freewill.IntentionRequest{RequestID: "request-2", AgentID: "synthetic-agent", Origin: freewill.OriginAgent, CandidateSource: freewill.SourceNew, Title: "Review fixture", Goal: "Review the fixture", ReasonSummary: "A secondary bounded review.", RequestedCapabilities: []string{"code"}, Scope: scope, IdempotencyKey: "intent-2", CorrelationID: "intent-correlation-2"}},
 			{CandidateID: "candidate-3", Score: 60, ScoreFactors: []string{"impact"}, ScoreRationale: "A third safe choice for fixture selection.", Request: freewill.IntentionRequest{RequestID: "request-3", AgentID: "synthetic-agent", Origin: freewill.OriginAgent, CandidateSource: freewill.SourceNew, Title: "Inspect fixture", Goal: "Inspect the fixture", ReasonSummary: "A third bounded task.", RequestedCapabilities: []string{"code"}, Scope: scope, IdempotencyKey: "intent-3", CorrelationID: "intent-correlation-3"}},
 		}}
@@ -267,7 +268,7 @@ func TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	appraisalJSON, _ := json.Marshal(freewillTaskAppraisalResponse{AppraisalKind: "satisfaction", PerceivedOutcome: "not_completed", Why: "Synthetic self-report claim for this governed fixture.", Context: "One bounded local task.", Narrative: "Synthetic only.", Uncertainty: "This claim is not independently verified.", Scores: freewillSyntheticTaskScores()})
+	appraisalJSON, _ := json.Marshal(freewillTaskAppraisalResponse{AppraisalKind: "satisfaction", PerceivedOutcome: "not_completed", Why: "Synthetic self-report claim for this governed fixture.", Context: "One bounded local notebook append.", Narrative: "Synthetic only.", Uncertainty: "This claim is not independently verified.", Scores: freewillSyntheticTaskScores()})
 	appraisals, err := newFreewillTaskAppraisalSink(facts, &freewillRetrospectiveFake{narrative: string(appraisalJSON), provider: "local-fake", model: "synthetic-appraisal", version: "fixture-v1"}, "owner-e32")
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +293,7 @@ func TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport(t *testing
 	if err != nil {
 		t.Fatalf("static wake: %v", err)
 	}
-	beforeSource, err := os.ReadFile(filepath.Join(source, "base.txt"))
+	beforeSource, err := os.ReadFile(filepath.Join(source, "NOTEBOOK.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,13 +301,24 @@ func TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport(t *testing
 	if err != nil {
 		t.Fatalf("request intention approval: %v", err)
 	}
-	if dispatcher.starts != 0 || string(beforeSource) != "base\n" {
+	if dispatcher.starts != 0 || string(beforeSource) != "Notebook starts here.\n" {
 		t.Fatal("unapproved intention dispatched or mutated source")
 	}
+	intentionReceiptBefore, err := parentApprovals.Load(woken.State.RunID, pending.Freewill.ApprovalRef)
+	if err != nil || intentionReceiptBefore.Status != approval.StatusPending {
+		t.Fatalf("intention approval was not pending before decision: receipt=%#v err=%v", intentionReceiptBefore, err)
+	}
+	t.Logf("NOTEBOOK_EVIDENCE source_repo=%s source_file=%s source_before=%q", source, filepath.Join(source, "NOTEBOOK.md"), beforeSource)
+	t.Logf("NOTEBOOK_EVIDENCE intention_gate_before_decision approval_ref=%s approval_status=%s source_unchanged=true dispatch_starts=%d", pending.Freewill.ApprovalRef, intentionReceiptBefore.Status, dispatcher.starts)
 	granted, err := service.Decide(ctx, woken.State.RunID, pending.Freewill.ApprovalRef, "grant", "owner", "")
 	if err != nil {
 		t.Fatalf("grant intention: %v", err)
 	}
+	intentionReceiptAfter, err := parentApprovals.Load(woken.State.RunID, pending.Freewill.ApprovalRef)
+	if err != nil || intentionReceiptAfter.Status != approval.StatusApproved {
+		t.Fatalf("intention approval was not approved after decision: receipt=%#v err=%v", intentionReceiptAfter, err)
+	}
+	t.Logf("NOTEBOOK_EVIDENCE intention_decision=grant fixture_actor=owner approval_status=%s", intentionReceiptAfter.Status)
 	childID := granted.Freewill.ExecutionDispatch.ChildRunID
 	childPending, err := childApprovals.List(childID)
 	if err != nil || len(childPending) != 1 || childPending[0].Status != approval.StatusPending {
@@ -318,13 +330,14 @@ func TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport(t *testing
 		t.Fatalf("patch approval=%#v err=%v dispatch=%+v child=%s starts=%d proposals=%d workspace=%s files=%v start_error=%s", childPending, err,
 			granted.Freewill.ExecutionDispatch, childID, dispatcher.starts, proposalCalls, dispatcher.workspace, files, dispatcher.startError)
 	}
-	childBefore, err := os.ReadFile(filepath.Join(dispatcher.workspace, "base.txt"))
+	childBefore, err := os.ReadFile(filepath.Join(dispatcher.workspace, "NOTEBOOK.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.ReplaceAll(string(childBefore), "\r\n", "\n") != "base\n" || dispatcher.runner.proposalCalls != 1 {
+	if strings.ReplaceAll(string(childBefore), "\r\n", "\n") != "Notebook starts here.\n" || dispatcher.runner.proposalCalls != 1 {
 		t.Fatalf("child changed before patch grant: content=%q proposals=%d", childBefore, dispatcher.runner.proposalCalls)
 	}
+	t.Logf("NOTEBOOK_EVIDENCE child_workspace=%s notebook_before_patch_approval=%q patch_approval_status=%s", dispatcher.workspace, childBefore, childPending[0].Status)
 	if err := gitx.EnsureClean(ctx, source); err != nil {
 		t.Fatalf("source changed before patch grant: %v", err)
 	}
@@ -338,23 +351,35 @@ func TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport(t *testing
 	if err := childApprovals.Save(patchApproval); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("NOTEBOOK_EVIDENCE patch_decision=approve fixture_actor=%s approval_status=%s target_paths=%v", patchApproval.ApprovedBy, patchApproval.Status, patchApproval.PatchPlan.Paths)
+	t.Logf("NOTEBOOK_EVIDENCE approved_unified_diff:\n%s", patchApproval.Content)
 	terminalState, err := dispatcher.runtime.runtime.Resume(ctx, childID)
 	if err != nil || terminalState.Status != multiagent.RunStatusCompleted {
 		t.Fatalf("resume child after separate patch grant: status=%s err=%v", terminalState.Status, err)
 	}
-	childAfter, err := os.ReadFile(filepath.Join(dispatcher.workspace, "base.txt"))
-	if err != nil || strings.ReplaceAll(string(childAfter), "\r\n", "\n") != "changed\n" {
+	childAfter, err := os.ReadFile(filepath.Join(dispatcher.workspace, "NOTEBOOK.md"))
+	if err != nil || strings.ReplaceAll(string(childAfter), "\r\n", "\n") != "Notebook starts here.\nSynthetic Freewill note: completed the bounded task.\n" {
 		t.Fatalf("child patch result=%q err=%v", childAfter, err)
 	}
-	if sourceAfter, err := os.ReadFile(filepath.Join(source, "base.txt")); err != nil || strings.ReplaceAll(string(sourceAfter), "\r\n", "\n") != "base\n" {
+	t.Logf("NOTEBOOK_EVIDENCE after_first_apply file=%s content=%q", filepath.Join(dispatcher.workspace, "NOTEBOOK.md"), childAfter)
+	sourceAfter, err := os.ReadFile(filepath.Join(source, "NOTEBOOK.md"))
+	if err != nil || strings.ReplaceAll(string(sourceAfter), "\r\n", "\n") != "Notebook starts here.\n" {
 		t.Fatalf("source was mutated: %q err=%v", sourceAfter, err)
 	}
+	t.Logf("NOTEBOOK_EVIDENCE source_after_apply file=%s content=%q source_content_unchanged=true", filepath.Join(source, "NOTEBOOK.md"), sourceAfter)
 	if dispatcher.runner.session.commands != 0 {
 		t.Fatalf("sandbox executed %d commands; expected no provider/OCI command", dispatcher.runner.session.commands)
 	}
 	if err := finalizeTerminalReferenceRun(ctx, runsDir, &dispatcher.manifest, dispatcher.runtime, terminalState); err != nil {
 		t.Fatalf("write terminal report: %v", err)
 	}
+	if !dispatcher.manifest.WorkspaceCleaned {
+		t.Fatal("terminal finalization did not record workspace cleanup")
+	}
+	if _, err := os.Stat(filepath.Join(dispatcher.workspace, "NOTEBOOK.md")); !os.IsNotExist(err) {
+		t.Fatalf("terminal finalization did not remove disposable notebook worktree: err=%v", err)
+	}
+	t.Logf("NOTEBOOK_EVIDENCE terminal_finalization workspace_cleaned=%t notebook_file_after_finalize=absent source_file_retained=%s", dispatcher.manifest.WorkspaceCleaned, filepath.Join(source, "NOTEBOOK.md"))
 	result, err := freewillTerminalResultFromReferenceRun(ctx, runsDir, childID)
 	if err != nil {
 		t.Fatalf("verify terminal report: %v", err)
@@ -481,8 +506,12 @@ func TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport(t *testing
 	if err != nil || childAfterReplay.Revision != terminalChildRecord.Revision || dispatcher.starts != 1 || dispatcher.runner.proposalCalls != 1 {
 		t.Fatalf("child replay was not idempotent: revision=%d prior=%d starts=%d proposals=%d err=%v", childAfterReplay.Revision, terminalChildRecord.Revision, dispatcher.starts, dispatcher.runner.proposalCalls, err)
 	}
+	if _, err := os.Stat(filepath.Join(dispatcher.workspace, "NOTEBOOK.md")); !os.IsNotExist(err) {
+		t.Fatalf("completed-child replay recreated the cleaned notebook worktree: err=%v", err)
+	}
+	t.Logf("NOTEBOOK_EVIDENCE after_completed_child_replay_same_process notebook_file=absent; workspace_was_already_removed_by_terminal_finalization; duplicate_note_content_not_observable; process_restart_not_tested")
 	deniedReceipt := approval.NewApproval(childID, patchApproval.CorrelationID, patchApproval.RequestedBy, patchApproval.Project,
-		approval.MutationApplyPatch, "base.txt", patchApproval.Content,
+		approval.MutationApplyPatch, "NOTEBOOK.md", patchApproval.Content,
 		approval.PolicyDecision{Decision: approval.DecisionRequiresApproval, Reason: "separate fixture receipt"})
 	deniedReceipt.PatchPlan = patchApproval.PatchPlan
 	deniedReceipt.SandboxBinding = patchApproval.SandboxBinding
