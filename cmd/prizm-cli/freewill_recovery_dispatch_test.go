@@ -50,7 +50,7 @@ func TestFreewillRecoverPendingResumesAcceptedTerminalChildAndRebuildsReport(t *
 	if err := writeReferenceManifest(runDir, manifest); err != nil {
 		t.Fatal(err)
 	}
-	childRuntime, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+	childRuntime, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestFreewillRecoverPendingQuarantinesAcceptedChildWithPossibleMutation(t *t
 	if err := writeReferenceManifest(runDir, manifest); err != nil {
 		t.Fatal(err)
 	}
-	child, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+	child, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +435,7 @@ func TestFreewillRecoverPendingQuarantinesAcceptedChildWithPossibleMutation(t *t
 	mutationOneSum := sha256.Sum256([]byte("mutation-one"))
 	mutationTwoSum := sha256.Sum256([]byte("mutation-two"))
 	mutationOne, mutationTwo := hex.EncodeToString(mutationOneSum[:]), hex.EncodeToString(mutationTwoSum[:])
-	child, err = openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+	child, err = openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +487,7 @@ func TestFreewillRecoverPendingQuarantinesAcceptedChildWithPossibleMutation(t *t
 		t.Fatalf("partial proof changed quarantined parent: dispatch=%#v revision=%d want=%d err=%v",
 			partial.Freewill.ExecutionDispatch, partial.Revision, revision, err)
 	}
-	child, err = openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+	child, err = openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +513,7 @@ func TestFreewillRecoverPendingQuarantinesAcceptedChildWithPossibleMutation(t *t
 		t.Fatalf("partial proof changed quarantined parent: dispatch=%#v revision=%d want=%d err=%v",
 			partial.Freewill.ExecutionDispatch, partial.Revision, revision, err)
 	}
-	child, err = openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+	child, err = openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -803,7 +803,7 @@ func TestFreewillStartupHaltCancelsAcceptedChildWithoutResurrection(t *testing.T
 	if err := writeReferenceManifest(runDir, manifest); err != nil {
 		t.Fatal(err)
 	}
-	child, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+	child, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -955,7 +955,7 @@ func TestFreewillTerminalManifestDispatchDefersParentReconciliation(t *testing.T
 	if err := writeReferenceManifest(runDir, manifest); err != nil {
 		t.Fatal(err)
 	}
-	childRuntime, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+	childRuntime, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

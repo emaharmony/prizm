@@ -182,7 +182,7 @@ func (d *oneCycleChildDispatcher) Start(ctx context.Context, request multiagent.
 	runner := &oneCycleRoleRunner{workspace: workspace, runDir: d.runDir, approvalStore: d.approvalStore,
 		session: &fakeSandboxReviewSession{patch: patch, baseSHA: baseSHA, baseTree: strings.TrimSpace(baseTree), digest: hex.EncodeToString(digest[:]), artifact: artifact}}
 	lifecycle := newApprovalProposalLifecycle(d.approvalStore, workspace, filepath.Join(d.runDir, request.RunID), sourceWorkspace)
-	child, err := openReferenceRuntimeWithInteraction(d.runDir, manifest, runner, nil, lifecycle)
+	child, err := openReferenceRuntimeWithInteraction(d.runDir, manifest, runner, nil, lifecycle, nil)
 	if err != nil {
 		return multiagent.FreewillExecutionResult{}, err
 	}

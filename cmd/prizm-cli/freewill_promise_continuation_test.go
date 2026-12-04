@@ -186,7 +186,7 @@ func TestE28PendingPromiseRevisionPreservesAuthorizedGovernedWork(t *testing.T) 
 	open = openE28IntegratedState(t, root)
 	open.service.SetExecutionDispatcher(dispatcher)
 	lifecycle := newApprovalProposalLifecycle(childApprovals, dispatcher.workspace, filepath.Join(runsDir, childID), workspace)
-	dispatcher.runtime, err = openReferenceRuntimeWithInteraction(runsDir, dispatcher.manifest, dispatcher.runner, nil, lifecycle)
+	dispatcher.runtime, err = openReferenceRuntimeWithInteraction(runsDir, dispatcher.manifest, dispatcher.runner, nil, lifecycle, nil)
 	if err != nil {
 		t.Fatalf("reopen authorized child at patch approval: %v", err)
 	}
