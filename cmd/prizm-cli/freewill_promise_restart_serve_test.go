@@ -203,7 +203,7 @@ func seedE79ApprovedParent(t *testing.T, ctx context.Context, root, workspace st
 		t.Fatal(err)
 	}
 	if approved.Freewill.ApprovalReceipt == nil || approved.Freewill.ApprovalReceipt.Decision != multiagent.FreewillApprovalGranted || approved.Freewill.ExecutionDispatch == nil || approved.Freewill.ExecutionDispatch.Status != "accepted" {
-		t.Fatalf("synthetic prior approval was not validly accepted: %#v", approved.Freewill)
+		t.Fatalf("synthetic prior approval was not validly accepted: startError=%q starts=%d freewill=%#v", dispatcher.startError, dispatcher.starts, approved.Freewill)
 	}
 	childID := approved.Freewill.ExecutionDispatch.ChildRunID
 	pendingChild, err := childApprovals.List(childID)

@@ -128,7 +128,7 @@ func TestE28PendingPromiseRevisionPreservesAuthorizedGovernedWork(t *testing.T) 
 	}
 	if approved.Freewill.ApprovalReceipt == nil || approved.Freewill.ApprovalReceipt.Decision != multiagent.FreewillApprovalGranted ||
 		approved.Freewill.ExecutionDispatch == nil || approved.Freewill.ExecutionDispatch.Status != "accepted" || dispatcher.starts != 1 || dispatcher.runtime == nil {
-		t.Fatalf("work was not governed and accepted: %#v", approved.Freewill)
+		t.Fatalf("work was not governed and accepted: startError=%q starts=%d freewill=%#v", dispatcher.startError, dispatcher.starts, approved.Freewill)
 	}
 	childID := approved.Freewill.ExecutionDispatch.ChildRunID
 	childPending, err := childApprovals.List(childID)
