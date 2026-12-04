@@ -69,6 +69,9 @@ func TestE28PendingPromiseRevisionPreservesAuthorizedGovernedWork(t *testing.T) 
 	ctx := context.Background()
 	root := t.TempDir()
 	workspace := newFreewillDispatchTestRepo(t)
+	if resolved, err := filepath.EvalSymlinks(workspace); err == nil {
+		workspace = resolved // macOS /var vs /private/var: keep every assertion on the canonical path
+	}
 	if err := os.WriteFile(filepath.Join(workspace, "base.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

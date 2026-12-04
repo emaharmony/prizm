@@ -38,6 +38,9 @@ func TestE79ServedPendingPromiseRevisionPreservesApprovedChildAcrossRestart(t *t
 		t.Fatal(err)
 	}
 	workspace := newFreewillDispatchTestRepo(t)
+	if resolved, resolveErr := filepath.EvalSymlinks(workspace); resolveErr == nil {
+		workspace = resolved // macOS /var vs /private/var: keep the fixture on its canonical path
+	}
 	if err = os.WriteFile(filepath.Join(workspace, "base.txt"), []byte("base\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

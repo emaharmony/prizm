@@ -39,6 +39,8 @@ func (oneCyclePolicy) Evaluate(policy.PolicyRequest) policy.PolicyDecision {
 }
 
 type oneCycleRoleRunner struct {
+	// notebookEvidence mirrors oneCycleChildDispatcher's fixture mode.
+	notebookEvidence  bool
 	workspace, runDir string
 	approvalStore     *approval.Store
 	session           *fakeSandboxReviewSession
@@ -105,8 +107,12 @@ func (r *oneCycleRoleRunner) RunRole(ctx context.Context, request multiagent.Rol
 }
 
 func (r *oneCycleRoleRunner) ValidateApprovedRole(_ context.Context, _ multiagent.RoleRunRequest, result multiagent.RoleRunResult) (multiagent.RoleRunResult, error) {
-	data, err := os.ReadFile(filepath.Join(r.workspace, "NOTEBOOK.md"))
-	if err != nil || strings.ReplaceAll(string(data), "\r\n", "\n") != "Notebook starts here.\nSynthetic Freewill note: completed the bounded task.\n" {
+	approvedFile, approvedContent := filepath.Join(r.workspace, "base.txt"), "changed\n"
+	if r.notebookEvidence {
+		approvedFile, approvedContent = filepath.Join(r.workspace, "NOTEBOOK.md"), "Notebook starts here.\nSynthetic Freewill note: completed the bounded task.\n"
+	}
+	data, err := os.ReadFile(approvedFile)
+	if err != nil || strings.ReplaceAll(string(data), "\r\n", "\n") != approvedContent {
 		return result, errors.Join(errors.New("approved patch was not present at validation boundary"), err)
 	}
 	result.Metadata.ValidationStatus = "passed"
@@ -120,12 +126,16 @@ func (r *oneCycleRoleRunner) ValidateApprovedRole(_ context.Context, _ multiagen
 type oneCycleChildDispatcher struct {
 	runDir, source string
 	approvalStore  *approval.Store
-	runtime        *referenceRuntime
-	manifest       referenceWorkflowManifest
-	workspace      string
-	runner         *oneCycleRoleRunner
-	starts         int
-	startError     string
+	// notebookEvidence switches the shared synthetic fixture from the legacy
+	// base.txt patch (E28/E79 promise fixtures) to the NOTEBOOK.md evidence
+	// patch (TestFreewillOneCycle). Both modes share one dispatcher.
+	notebookEvidence bool
+	runtime          *referenceRuntime
+	manifest         referenceWorkflowManifest
+	workspace        string
+	runner           *oneCycleRoleRunner
+	starts           int
+	startError       string
 }
 
 func (d *oneCycleChildDispatcher) Start(ctx context.Context, request multiagent.FreewillExecutionRequest) (result multiagent.FreewillExecutionResult, returnedErr error) {
@@ -173,13 +183,16 @@ func (d *oneCycleChildDispatcher) Start(ctx context.Context, request multiagent.
 	if err != nil {
 		return multiagent.FreewillExecutionResult{}, err
 	}
-	patch := "diff --git a/NOTEBOOK.md b/NOTEBOOK.md\n--- a/NOTEBOOK.md\n+++ b/NOTEBOOK.md\n@@ -1 +1,2 @@\n Notebook starts here.\n+Synthetic Freewill note: completed the bounded task.\n"
+	patch := "diff --git a/base.txt b/base.txt\n--- a/base.txt\n+++ b/base.txt\n@@ -1 +1 @@\n-base\n+changed\n"
+	if d.notebookEvidence {
+		patch = "diff --git a/NOTEBOOK.md b/NOTEBOOK.md\n--- a/NOTEBOOK.md\n+++ b/NOTEBOOK.md\n@@ -1 +1,2 @@\n Notebook starts here.\n+Synthetic Freewill note: completed the bounded task.\n"
+	}
 	digest := sha256.Sum256([]byte("one-cycle-synthetic-artifact"))
 	artifact := filepath.Join(d.runDir, request.RunID, "synthetic.zip")
 	if err := os.WriteFile(artifact, []byte("synthetic artifact"), 0o600); err != nil {
 		return multiagent.FreewillExecutionResult{}, err
 	}
-	runner := &oneCycleRoleRunner{workspace: workspace, runDir: d.runDir, approvalStore: d.approvalStore,
+	runner := &oneCycleRoleRunner{workspace: workspace, runDir: d.runDir, approvalStore: d.approvalStore, notebookEvidence: d.notebookEvidence,
 		session: &fakeSandboxReviewSession{patch: patch, baseSHA: baseSHA, baseTree: strings.TrimSpace(baseTree), digest: hex.EncodeToString(digest[:]), artifact: artifact}}
 	lifecycle := newApprovalProposalLifecycle(d.approvalStore, workspace, filepath.Join(d.runDir, request.RunID), sourceWorkspace)
 	child, err := openReferenceRuntimeWithInteraction(d.runDir, manifest, runner, nil, lifecycle, nil)
@@ -212,6 +225,9 @@ func TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport(t *testing
 		t.Fatal(err)
 	}
 	source := newFreewillDispatchTestRepo(t)
+	if resolved, err := filepath.EvalSymlinks(source); err == nil {
+		source = resolved // macOS /var vs /private/var: keep scope paths canonical like the recovered worktree path
+	}
 	if err := os.WriteFile(filepath.Join(source, "NOTEBOOK.md"), []byte("Notebook starts here.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +298,7 @@ func TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport(t *testing
 	service.SetTaskAppraisalSink(appraisals)
 	service.SetTaskReflectionSink(reflections)
 	childApprovals := approval.NewStore(runsDir)
-	dispatcher := &oneCycleChildDispatcher{runDir: runsDir, source: source, approvalStore: childApprovals}
+	dispatcher := &oneCycleChildDispatcher{runDir: runsDir, source: source, approvalStore: childApprovals, notebookEvidence: true}
 	defer func() {
 		if dispatcher.runtime != nil {
 			_ = dispatcher.runtime.close()
