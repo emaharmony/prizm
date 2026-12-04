@@ -71,6 +71,16 @@ const (
 	EventReflectionMemoryAccepted        = "prizm.reflection.memory_accepted"
 	EventReflectionMemoryRejected        = "prizm.reflection.memory_rejected"
 	EventReflectionFailed                = "prizm.reflection.failed"
+
+	EventMultiAgentResourceExtensionRequested = "prism.workflow.multi_agent.resource_extension.requested"
+	EventMultiAgentResourceExtensionDecided   = "prism.workflow.multi_agent.resource_extension.decided"
+	EventFreewillExecutionDispatching         = "prism.freewill.execution.dispatching"
+	EventFreewillExecutionDispatched          = "prism.freewill.execution.dispatched"
+	EventFreewillExecutionDispatchFailed      = "prism.freewill.execution.dispatch_failed"
+	EventFreewillExecutionCompleted           = "prism.freewill.execution.completed"
+	EventFreewillExecutionFailed              = "prism.freewill.execution.failed"
+	EventFreewillExecutionCancelled           = "prism.freewill.execution.cancelled"
+	EventFreewillExecutionRecoveryUncertain   = "prism.freewill.execution.recovery_uncertain"
 )
 
 // MultiAgentFanoutChildSummary is bounded execution evidence for one joined

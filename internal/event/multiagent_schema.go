@@ -4,12 +4,20 @@ func init() {
 	Schemas[EventFreewillWakeClaimed] = Schema{Required: []string{"run_id", "wake_id", "attempt", "lease_until"}}
 	Schemas[EventFreewillWakeReleased] = Schema{Required: []string{"run_id", "wake_id", "attempt"}, Optional: []string{"reason"}}
 	Schemas[EventFreewillSelectionStarted] = Schema{Required: []string{"run_id", "wake_id", "attempt"}}
-	Schemas[EventFreewillSelectionCommitted] = Schema{Required: []string{"run_id", "wake_id", "attempt", "lifecycle", "candidate_count", "choice_id"}, Optional: []string{"candidate_ids", "candidate_budgets", "reason_summary", "sleep_reason", "outcome", "provider", "model", "prompt_tokens", "completion_tokens", "total_tokens", "recovery_count"}}
+	Schemas[EventFreewillSelectionCommitted] = Schema{Required: []string{"run_id", "wake_id", "attempt", "lifecycle", "candidate_count", "choice_id"}, Optional: []string{"candidate_ids", "candidate_budgets", "reason_summary", "sleep_reason", "outcome", "provider", "model", "prompt_tokens", "completion_tokens", "total_tokens", "recovery_count", "resume_from_run_id"}}
 	Schemas[EventFreewillSelectionRetryScheduled] = Schema{Required: []string{"run_id", "wake_id", "attempt", "recovery_count", "max_recoveries", "failure_class", "failure_code", "next_at"}}
 	Schemas[EventFreewillSelectionHalted] = Schema{Required: []string{"run_id", "wake_id", "attempt", "recovery_count", "failure_class", "failure_code", "reason"}}
 	Schemas[EventFreewillApprovalProposed] = Schema{Required: []string{"run_id", "request_id", "approval_id", "request_fingerprint", "execution_disabled"}}
 	Schemas[EventFreewillApprovalDecided] = Schema{Required: []string{"run_id", "request_id", "approval_id", "decision", "lifecycle", "execution_disabled"}, Optional: []string{"policy_rule_id"}}
 	Schemas[EventFreewillApprovalReconciled] = Schema{Required: []string{"run_id", "request_id", "approval_id", "decision", "lifecycle", "execution_disabled"}, Optional: []string{"policy_rule_id", "reason_code"}}
+	Schemas[EventFreewillExecutionDispatching] = Schema{Required: []string{"run_id", "request_id", "approval_id", "execution_disabled"}}
+	Schemas[EventFreewillExecutionDispatched] = Schema{Required: []string{"run_id", "request_id", "approval_id", "child_run_id", "report_ref", "execution_disabled"}}
+	Schemas[EventFreewillExecutionDispatchFailed] = Schema{Required: []string{"run_id", "request_id", "approval_id", "failure_code", "execution_disabled"}}
+	Schemas[EventFreewillExecutionCompleted] = Schema{Required: []string{"run_id", "request_id", "approval_id", "child_run_id", "child_status", "report_ref", "report_sha256", "validation_summary", "execution_disabled"}}
+	Schemas[EventFreewillExecutionFailed] = Schema{Required: []string{"run_id", "request_id", "approval_id", "child_run_id", "child_status", "report_ref", "report_sha256", "validation_summary", "failure_code", "execution_disabled"}}
+	Schemas[EventFreewillExecutionCancelled] = Schema{Required: []string{"run_id", "request_id", "approval_id", "child_run_id", "child_status", "report_ref", "report_sha256", "validation_summary", "failure_code", "execution_disabled"}}
+	Schemas[EventFreewillExecutionRecoveryUncertain] = Schema{Required: []string{"run_id", "request_id", "approval_id", "child_run_id", "reason_code", "execution_disabled"}}
+	Schemas[EventFreewillExecutionMutationNoEffectReconciled] = Schema{Required: []string{"run_id", "request_id", "approval_id", "child_run_id", "attempt_id", "mutation_ids", "reason_code", "child_status", "execution_disabled"}}
 	Schemas[EventFreewillPolicyDenied] = Schema{Required: []string{"run_id", "request_id", "policy_rule_id", "reason_code", "execution_disabled"}}
 	Schemas[EventProposalApplyFailed] = Schema{
 		Required: []string{"run_id", "proposal_id", "approval_id", "apply_key", "execution_key", "workspace_id", "reason"},
@@ -106,6 +114,12 @@ func init() {
 	Schemas[EventMultiAgentBudgetExhausted] = Schema{
 		Required: []string{"run_id", "workflow_id", "budget", "used", "limit"},
 		Optional: []string{"role", "reason"},
+	}
+	Schemas[EventMultiAgentResourceExtensionRequested] = Schema{
+		Required: []string{"run_id", "workflow_id", "request_id", "parent_run_id", "agent_id", "project_id", "grant_generation", "checkpoint_revision", "from_role", "next_role", "current_allowance", "requested_increment", "hard_ceiling", "generation"},
+	}
+	Schemas[EventMultiAgentResourceExtensionDecided] = Schema{
+		Required: []string{"run_id", "workflow_id", "request_id", "decision", "actor", "allowance", "hard_ceiling", "generation"},
 	}
 	Schemas[EventMultiAgentRunPaused] = Schema{
 		Required: []string{"run_id", "workflow_id", "status"},

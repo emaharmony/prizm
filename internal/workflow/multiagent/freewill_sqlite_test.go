@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/emaharmony/prizm/internal/approval"
 	"github.com/emaharmony/prizm/internal/event"
 	"github.com/emaharmony/prizm/internal/freewill"
 	"github.com/emaharmony/prizm/internal/provider"
@@ -90,6 +93,218 @@ func TestFreewillPausedAdmissionWithValidReceiptCanBeReused(t *testing.T) {
 	record.Freewill.ApprovalReceipt = &FreewillApprovalReceipt{ApprovalID: "approval", RequestFingerprint: fingerprint, Decision: FreewillApprovalGranted}
 	if freewillAdmissionActive(record) {
 		t.Fatal("paused run with a valid approval receipt must be releasable")
+	}
+}
+
+type resumeLineageSelector struct {
+	inputs []FreewillSelectionInput
+}
+
+func (s *resumeLineageSelector) SelectFreewill(_ context.Context, input FreewillSelectionInput) (freewill.Selection, FreewillSelectionEvidence, error) {
+	s.inputs = append(s.inputs, input)
+	if len(input.ResumeCandidates) != 1 {
+		return freewill.Selection{}, FreewillSelectionEvidence{}, fmt.Errorf("resume candidates = %d, want 1", len(input.ResumeCandidates))
+	}
+	resume := input.ResumeCandidates[0]
+	resume.Request.Goal = "Model attempted to replace the host-verified resume request."
+	candidates := make([]freewill.CandidateIntention, 0, 4)
+	for i := 0; i < 3; i++ {
+		request := resume.Request
+		request.RequestID = fmt.Sprintf("fresh-request-%d", i)
+		request.CandidateSource = freewill.SourceNew
+		request.Title = fmt.Sprintf("Fresh task %d", i)
+		request.Goal = fmt.Sprintf("Review bounded topic %d", i)
+		request.ReasonSummary = "A separate synthetic read-only task."
+		request.IdempotencyKey = fmt.Sprintf("fresh-idempotency-%d", i)
+		request.CorrelationID = input.CorrelationID
+		candidates = append(candidates, freewill.CandidateIntention{CandidateID: fmt.Sprintf("fresh-candidate-%d", i), Request: request,
+			Score: 50, ScoreRationale: "A bounded, scoped and reversible research task."})
+	}
+	candidates = append(candidates, resume)
+	return freewill.Selection{Candidates: candidates, ChoiceID: resume.CandidateID,
+		ReasonSummary: "Continue the previously approved intention as a fresh proposal."}, FreewillSelectionEvidence{}, nil
+}
+
+func TestFreewillResumeLineagePersistsAcrossSQLiteReopenAndLaterTick(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "freewill-resume-lineage.db")
+	events, err := event.NewSQLiteEventStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewSQLiteDurableRunStore(dbPath)
+	if err != nil {
+		_ = events.Close()
+		t.Fatal(err)
+	}
+	closeStores := func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close durable store: %v", err)
+		}
+		if err := events.Close(); err != nil {
+			t.Errorf("close event store: %v", err)
+		}
+	}
+	defer closeStores()
+
+	scope := freewill.Scope{ProjectID: "p", Workspace: "w"}
+	request := freewill.IntentionRequest{RequestID: "resume-request", AgentID: "agent", Origin: freewill.OriginAgent,
+		CandidateSource: freewill.SourceNew, Title: "Approved task", Goal: "Continue bounded research across sessions",
+		ReasonSummary: "The owner approved this scoped research objective.", RequestedCapabilities: []string{"read_only"},
+		Scope: scope, IdempotencyKey: "resume-idem", CorrelationID: "resume-correlation"}
+	candidate := freewill.CandidateIntention{CandidateID: "resume-candidate", Request: request, Score: 82,
+		ScoreRationale: "Matches the scoped research goal and has low execution risk."}
+	alternativeRequest := request
+	alternativeRequest.RequestID = "unselected-request"
+	alternativeRequest.Title = "Unselected alternative"
+	alternativeRequest.Goal = "Review another bounded topic"
+	alternativeRequest.IdempotencyKey = "unselected-idem"
+	alternative := freewill.CandidateIntention{CandidateID: "unselected-candidate", Request: alternativeRequest, Score: 90,
+		ScoreRationale: "A scored alternative that has no owner approval."}
+	fingerprint, _ := freewillRequestFingerprint(request)
+	prior := freewillAdmissionRecord("freewill-prior-cycle", "agent", scope, freewill.StatePaused)
+	prior.Freewill.PauseReason = "execution_disabled"
+	prior.Freewill.ChoiceID = candidate.CandidateID
+	prior.Freewill.Candidates = []freewill.CandidateIntention{alternative, candidate}
+	prior.Freewill.ApprovalRef = "prior-approval"
+	prior.Freewill.ApprovalFingerprint = fingerprint
+	prior.Freewill.ApprovalReceipt = &FreewillApprovalReceipt{ApprovalID: prior.Freewill.ApprovalRef,
+		RequestFingerprint: fingerprint, Decision: FreewillApprovalGranted, ControlGeneration: 0}
+	if _, err := store.Create(ctx, prior, nil); err != nil {
+		t.Fatalf("persist granted predecessor: %v", err)
+	}
+	if err := store.EnsureFreewillActorAdmission(ctx, prior.State.RunID, "agent", scope); err != nil {
+		t.Fatalf("persist predecessor actor slot: %v", err)
+	}
+	closeStores()
+
+	events, err = event.NewSQLiteEventStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err = NewSQLiteDurableRunStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, time.November, 9, 12, 0, 0, 0, time.UTC)
+	runtime := newDurableRuntimeForTest(t, validDefinition(), &scriptedRunner{}, store, newMemoryRunClaimer(), events,
+		DurableRuntimeOptions{Clock: func() time.Time { return now }})
+	control, err := NewFreewillOperatorControl(store, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	selector := &resumeLineageSelector{}
+	service, err := NewFreewillWakeService(runtime, store, selector, FreewillWakeServiceConfig{
+		Enabled: true, SchedulingEnabled: true, AgentID: "agent", Scope: scope,
+		Objective: "Choose a safe bounded task.", Owner: "resume-lineage-test", LeaseFor: time.Minute,
+		OperatorControl: control,
+	}, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cycle, err := service.HandleScheduledTick(ctx, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("process later scheduled tick: %v", err)
+	}
+	if len(selector.inputs) != 1 || len(selector.inputs[0].ResumeCandidates) != 1 ||
+		selector.inputs[0].ResumeCandidates[0].CandidateID != candidate.CandidateID {
+		t.Fatalf("selector did not receive only the verified predecessor choice: %#v", selector.inputs)
+	}
+	if cycle.Freewill.ResumeFromRunID != prior.State.RunID || cycle.Freewill.ApprovalRef != "" ||
+		cycle.Freewill.ApprovalReceipt != nil || cycle.Freewill.ApprovalGeneration != 0 || cycle.Freewill.ExecutionDispatch != nil {
+		t.Fatalf("new cycle lineage or authority = %#v", cycle.Freewill)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := events.Close(); err != nil {
+		t.Fatal(err)
+	}
+	events, err = event.NewSQLiteEventStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err = NewSQLiteDurableRunStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := store.Load(ctx, cycle.State.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Freewill.ResumeFromRunID != prior.State.RunID || persisted.Freewill.ApprovalRef != "" ||
+		persisted.Freewill.ApprovalReceipt != nil || persisted.Freewill.ExecutionDispatch != nil {
+		t.Fatalf("reopened new cycle lost lineage or gained predecessor authority: %#v", persisted.Freewill)
+	}
+	selected, ok := selectedFreewillCandidate(persisted.Freewill)
+	if !ok || selected.Request.Goal != request.Goal || selected.Request.RequestID != request.RequestID {
+		t.Fatalf("model-modified resume candidate replaced canonical predecessor request: %#v", selected)
+	}
+	statusReader, err := NewFreewillApprovalStatusReader(store, approval.NewStore(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := statusReader.Status(ctx, cycle.State.RunID)
+	if err != nil || status.ResumeFromRunID != prior.State.RunID || status.ApprovalID != "" || status.ChildRunID != "" {
+		t.Fatalf("reopened status lineage/authority = %#v err=%v", status, err)
+	}
+	committedEvents, err := events.Query(ctx, event.EventFilter{RunID: cycle.State.RunID, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundLineage := false
+	for _, current := range committedEvents {
+		if current.Type == event.EventFreewillSelectionCommitted && current.Payload["resume_from_run_id"] == prior.State.RunID {
+			foundLineage = true
+		}
+	}
+	if !foundLineage {
+		t.Fatal("selection-committed outbox event omitted host-authored resume lineage")
+	}
+}
+
+func TestFreewillPausedGrantedExecutionAdmissionFollowsDispatchTerminality(t *testing.T) {
+	scope := freewill.Scope{ProjectID: "p", Workspace: "w"}
+	request := freewill.IntentionRequest{RequestID: "request", AgentID: "agent", Origin: freewill.OriginAgent, CandidateSource: freewill.SourceNew, Title: "title", Goal: "goal", ReasonSummary: "reason", RequestedCapabilities: []string{"code"}, Scope: scope, IdempotencyKey: "idem", CorrelationID: "corr"}
+	candidate := freewill.CandidateIntention{CandidateID: "candidate", Request: request}
+	fingerprint, _ := freewillRequestFingerprint(request)
+	base := freewillAdmissionRecord("paused", "agent", scope, freewill.StatePaused)
+	base.Freewill.ChoiceID = candidate.CandidateID
+	base.Freewill.Candidates = []freewill.CandidateIntention{candidate}
+	base.Freewill.ApprovalRef = "approval"
+	base.Freewill.ApprovalFingerprint = fingerprint
+	base.Freewill.ApprovalGeneration = 1
+	base.Freewill.ApprovalReceipt = &FreewillApprovalReceipt{ApprovalID: "approval", RequestFingerprint: fingerprint,
+		Decision: FreewillApprovalGranted, ControlGeneration: 1}
+
+	for _, status := range []string{"dispatching", "accepted", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			record := base
+			freewillState := *base.Freewill
+			record.Freewill = &freewillState
+			record.Freewill.ExecutionDispatch = &FreewillExecutionDispatch{Status: status}
+			if status == "accepted" {
+				record.Freewill.ExecutionDispatch.ChildRunID = "run_aaaaaaaaaaaaaaaaaaaa"
+				record.Freewill.ExecutionDispatch.ReportRef = "multiagent_report.json"
+			}
+			if status == "failed" {
+				record.Freewill.ExecutionDispatch.FailureCode = "workflow_start_failed"
+			}
+			if !freewillAdmissionActive(record) {
+				t.Fatalf("paused granted %s dispatch released actor admission before terminal projection", status)
+			}
+		})
+	}
+	for _, status := range []string{"completed", "execution_failed", "execution_cancelled"} {
+		t.Run(status, func(t *testing.T) {
+			record := base
+			freewillState := *base.Freewill
+			record.Freewill = &freewillState
+			record.Freewill.ExecutionDispatch = &FreewillExecutionDispatch{Status: status}
+			if freewillAdmissionActive(record) {
+				t.Fatalf("paused granted %s dispatch kept actor admission after terminal projection", status)
+			}
+		})
 	}
 }
 
@@ -277,6 +492,74 @@ func TestFreewillWakeAcceptanceRollsBackRunKeyAndOutboxOnAdmissionConflict(t *te
 	}
 }
 
+func TestFreewillAcceptedChildKeepsSQLiteAdmissionUntilTerminalProjection(t *testing.T) {
+	ctx := context.Background()
+	store := newSQLiteDurableStoreForTest(t)
+	scope := freewill.Scope{ProjectID: "p", Workspace: "w"}
+	now := time.Now().UTC()
+	request := freewill.IntentionRequest{RequestID: "approved-request", AgentID: "agent", Origin: freewill.OriginAgent,
+		CandidateSource: freewill.SourceNew, Title: "approved task", Goal: "continue accepted child", ReasonSummary: "bounded recovery fixture",
+		RequestedCapabilities: []string{"code"}, Scope: scope, IdempotencyKey: "approved-idem", CorrelationID: "approved-corr"}
+	candidate := freewill.CandidateIntention{CandidateID: "approved-candidate", Request: request}
+	fingerprint, _ := freewillRequestFingerprint(request)
+	parent := freewillAdmissionRecord("approved-parent", "agent", scope, freewill.StatePaused)
+	parent.Freewill.Candidates = []freewill.CandidateIntention{candidate}
+	parent.Freewill.ChoiceID = candidate.CandidateID
+	parent.Freewill.ApprovalRef = "approved-grant"
+	parent.Freewill.ApprovalFingerprint = fingerprint
+	parent.Freewill.ApprovalGeneration = 1
+	parent.Freewill.ApprovalReceipt = &FreewillApprovalReceipt{ApprovalID: "approved-grant", RequestFingerprint: fingerprint,
+		Decision: FreewillApprovalGranted, ControlGeneration: 1}
+	parent.Freewill.ExecutionDispatch = &FreewillExecutionDispatch{Status: "accepted", ChildRunID: "run_aaaaaaaaaaaaaaaaaaaa",
+		ReportRef: "multiagent_report.json", UpdatedAt: now}
+	if err := parent.Validate(nil); err != nil {
+		t.Fatalf("accepted parent fixture is invalid: %v", err)
+	}
+	if _, err := store.Create(ctx, parent, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureFreewillActorAdmission(ctx, parent.State.RunID, "agent", scope); err != nil {
+		t.Fatal(err)
+	}
+
+	wake, wakeRecord := freewillWakeAcceptanceFixture("next-wake", "agent", scope, "next-wake-dedupe")
+	if _, _, err := store.AcceptFreewillWake(ctx, wakeRecord, nil, wake); !errors.Is(err, ErrFreewillActorAdmissionConflict) {
+		t.Fatalf("accepted child did not block next scheduled wake: %v", err)
+	}
+	if _, err := store.Load(ctx, wake.RunID); !errors.Is(err, ErrRunNotFound) {
+		t.Fatalf("blocked wake left a run behind: %v", err)
+	}
+	var keys, outbox int
+	if err := store.db.QueryRowContext(ctx, "SELECT count(*) FROM multiagent_acceptance_keys WHERE run_id = ?", wake.RunID).Scan(&keys); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.db.QueryRowContext(ctx, "SELECT count(*) FROM multiagent_outbox WHERE run_id = ?", wake.RunID).Scan(&outbox); err != nil {
+		t.Fatal(err)
+	}
+	if keys != 0 || outbox != 0 {
+		t.Fatalf("blocked wake left key/outbox rows: %d/%d", keys, outbox)
+	}
+
+	terminal, err := store.Load(ctx, parent.State.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal.Freewill.ExecutionDispatch = &FreewillExecutionDispatch{Status: "completed", ChildRunID: parent.Freewill.ExecutionDispatch.ChildRunID,
+		ReportRef: "multiagent_report.json", ChildStatus: string(RunStatusCompleted), ValidationSummary: "passed",
+		ReportSHA256: strings.Repeat("a", 64), UpdatedAt: now}
+	terminal.State.UpdatedAt = now.Add(time.Second)
+	if err := terminal.Validate(nil); err != nil {
+		t.Fatalf("terminal parent fixture is invalid: %v", err)
+	}
+	if _, err := store.Checkpoint(ctx, terminal.Revision, terminal, nil); err != nil {
+		t.Fatalf("persist terminal child projection: %v", err)
+	}
+	accepted, created, err := store.AcceptFreewillWake(ctx, wakeRecord, nil, wake)
+	if err != nil || !created || accepted.State.RunID != wake.RunID {
+		t.Fatalf("wake after terminal projection = run %q created=%t err=%v", accepted.State.RunID, created, err)
+	}
+}
+
 func TestFreewillWakeAcceptanceIsAtomicAndIdempotent(t *testing.T) {
 	ctx := context.Background()
 	store := newSQLiteDurableStoreForTest(t)
@@ -298,6 +581,28 @@ func TestFreewillWakeAcceptanceIsAtomicAndIdempotent(t *testing.T) {
 	}
 	if err := store.EnsureFreewillActorAdmission(ctx, "other", "agent", scope); !errors.Is(err, ErrFreewillActorAdmissionConflict) {
 		t.Fatalf("accepted run did not reserve actor slot: %v", err)
+	}
+}
+
+func TestFreewillWakePersistsHostConfiguredStrategyBeforeSelection(t *testing.T) {
+	ctx := context.Background()
+	store := newSQLiteDurableStoreForTest(t)
+	scope := freewill.Scope{ProjectID: "p", Workspace: "w"}
+	wake, record := freewillWakeAcceptanceFixture("strategy-wake", "agent", scope, "dedupe-strategy-wake")
+	wake.StrategyID, wake.StrategyVersion, wake.ExpectedPatchSHA256 = "baseline", "v1", strings.Repeat("a", 64)
+	record.Freewill.StrategyID, record.Freewill.StrategyVersion, record.Freewill.ExpectedPatchSHA256 = wake.StrategyID, wake.StrategyVersion, wake.ExpectedPatchSHA256
+	accepted, created, err := store.AcceptFreewillWake(ctx, record, nil, wake)
+	if err != nil || !created || accepted.Freewill.StrategyID != "baseline" || accepted.Freewill.StrategyVersion != "v1" || accepted.Freewill.ExpectedPatchSHA256 != strings.Repeat("a", 64) {
+		t.Fatalf("strategy binding was not persisted at admission: created=%v run=%#v err=%v", created, accepted.Freewill, err)
+	}
+	reopened, err := store.Load(ctx, wake.RunID)
+	if err != nil || reopened.Freewill.StrategyID != "baseline" || reopened.Freewill.StrategyVersion != "v1" || reopened.Freewill.ExpectedPatchSHA256 != strings.Repeat("a", 64) {
+		t.Fatalf("strategy binding did not survive reopen: state=%#v err=%v", reopened.Freewill, err)
+	}
+	conflict := wake
+	conflict.StrategyID, conflict.StrategyVersion, conflict.ExpectedPatchSHA256 = "alternative", "v2", strings.Repeat("b", 64)
+	if _, _, err := store.AcceptFreewillWake(ctx, record, nil, conflict); !errors.Is(err, ErrRequestIdentityConflict) {
+		t.Fatalf("changed strategy binding on replay was not rejected: %v", err)
 	}
 }
 
@@ -347,7 +652,7 @@ func freewillWakeAcceptanceFixture(runID, agentID string, scope freewill.Scope, 
 		Phase: CheckpointFreewillWake,
 		Freewill: &FreewillRunState{Lifecycle: freewill.StateWaking, Scope: scope,
 			SelectionAttemptLimit: maxFreewillSelectionAttempts, WakeID: runID, Trigger: wake.Trigger,
-			DedupeKey: dedupe, CorrelationID: runID, ExecutionDisabled: true},
+			DedupeKey: dedupe, CorrelationID: runID, StrategyID: wake.StrategyID, StrategyVersion: wake.StrategyVersion, ExecutionDisabled: true},
 	}
 	return wake, record
 }
@@ -448,14 +753,15 @@ func TestFreewillChoiceReasonPersistsWithDecisionOnlyReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scored := "IDEA: Map dependencies\nSCORE: 72\nFACTORS: scope_fit\nRATIONALE: This maps direct dependencies and identifies risky coupling for review.\n" +
-		"IDEA: Document service boundaries\nSCORE: 88\nFACTORS: impact\nRATIONALE: Clear ownership notes help contributors route future work.\n" +
-		"IDEA: Review test coverage gaps\nSCORE: 61\nFACTORS: feasibility\nRATIONALE: A focused gap list guides later tests while keeping review scoped."
+	scored := `{"candidates":[{"idea":"Map dependencies","score":72,"factors":["scope_fit"],"rationale":"This maps direct dependencies and identifies risky coupling that merits focused future review."},{"idea":"Document service boundaries","score":88,"factors":["impact"],"rationale":"Clear ownership notes help contributors route future work and avoid accidental cross-domain changes."},{"idea":"Review test coverage gaps","score":61,"factors":["feasibility"],"rationale":"A focused gap list can guide later tests while keeping the review read only and within scope."}],"sleep":false}`
 	chat := &scoredFreewillChatStub{responses: []provider.ChatGenerateResponse{
 		{Content: scored, Provider: "ollama", Model: "glm-5.3-flash:cloud", PromptTokens: 11, OutputTokens: 7},
-		{Content: "choice: candidate-freewill-choice-reason-1\nreason: Write a README to explain the service boundaries.", Provider: "ollama", Model: "glm-5.3-flash:cloud", PromptTokens: 5, OutputTokens: 3},
+		{Content: "CHOICE_ID: candidate-freewill-choice-reason-1\nREASON: Write a README to explain the service boundaries.", Provider: "ollama", Model: "glm-5.3-flash:cloud", PromptTokens: 5, OutputTokens: 3},
 	}}
-	selector := ChatFreewillSelector{Provider: chat, AgentID: "agent", Model: "glm-5.3-flash:cloud"}
+	selector := ChatFreewillSelector{Provider: chat, AgentID: "agent", Model: "glm-5.3-flash:cloud", PreferenceInfluenceEnabled: true,
+		PreferenceInfluenceOwnerID: "owner", PreferenceInfluenceSource: fixedPreferenceInfluenceSource{ok: true, advisory: FreewillPreferenceInfluence{
+			HypothesisID: "hypothesis-id", HypothesisRevision: "hypothesis-revision", Hypothesis: "A weak synthetic hypothesis.", Uncertainty: "Only two synthetic pairs.",
+			SourcePairRefs: []string{"outcome-a@rev-a;report-a@rev-a", "outcome-b@rev-b;report-b@rev-b"}, Strength: "low", Verification: "unverified"}}}
 	service, err := NewFreewillWakeService(runtime, env.store, selector, FreewillWakeServiceConfig{Enabled: true, SchedulingEnabled: true, AgentID: "agent", Scope: scope, Objective: "Choose a useful read-only follow-up.", Owner: "choice-reason-test", LeaseFor: time.Minute, OperatorControl: control}, clock)
 	if err != nil {
 		t.Fatal(err)
@@ -475,11 +781,14 @@ func TestFreewillChoiceReasonPersistsWithDecisionOnlyReplay(t *testing.T) {
 	if !result.Freewill.ExecutionDisabled || result.Freewill.SelectionUsage.PromptTokens != 16 || result.Freewill.SelectionUsage.CompletionTokens != 10 || result.Freewill.SelectionUsage.TotalTokens != 26 {
 		t.Fatalf("safety or combined phase usage lost: %#v", result.Freewill)
 	}
+	if !result.Freewill.PreferenceSelection.Considered || !result.Freewill.PreferenceSelection.Eligible || result.Freewill.PreferenceSelection.HypothesisID != "hypothesis-id" || len(result.Freewill.PreferenceSelection.SourcePairRefs) != 2 {
+		t.Fatalf("preference selection provenance was not committed: %#v", result.Freewill.PreferenceSelection)
+	}
 	replay, err := env.store.Load(ctx, accepted.State.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if replay.Freewill.ChoiceID != result.Freewill.ChoiceID || replay.Freewill.ReasonSummary != result.Freewill.ReasonSummary || !replay.Freewill.ExecutionDisabled {
+	if replay.Freewill.ChoiceID != result.Freewill.ChoiceID || replay.Freewill.ReasonSummary != result.Freewill.ReasonSummary || !replay.Freewill.ExecutionDisabled || !reflect.DeepEqual(replay.Freewill.PreferenceSelection, result.Freewill.PreferenceSelection) {
 		t.Fatalf("durable reload changed decision evidence: %#v", replay.Freewill)
 	}
 	events, err := env.events.Query(ctx, event.EventFilter{RunID: wake.RunID, Limit: 100})
@@ -523,6 +832,171 @@ func newFreewillRecoveryServiceForTest(t *testing.T, env durableTestEnvironment,
 	return service
 }
 
+type roadmapBypassSelector struct{}
+
+func (roadmapBypassSelector) SelectFreewill(_ context.Context, input FreewillSelectionInput) (freewill.Selection, FreewillSelectionEvidence, error) {
+	makeCandidate := func(id, title, goal string, score int, actionID, grounding string) freewill.CandidateIntention {
+		request := freewill.IntentionRequest{RequestID: "request-" + id, AgentID: input.AgentID, Origin: freewill.OriginAgent,
+			CandidateSource: freewill.SourceNew, Title: title, Goal: goal, ReasonSummary: "Synthetic selector output.",
+			RequestedCapabilities: []string{"decision_only"}, Scope: input.Scope, IdempotencyKey: "idem-" + id, CorrelationID: input.CorrelationID}
+		return freewill.CandidateIntention{CandidateID: id, Request: request, Score: score, ScoreFactors: []string{"scope_fit"},
+			ScoreRationale: "The model score is advisory.", BasisRefs: []string{"project:readme"}, Uncertainty: "The source may be incomplete.",
+			ProjectActionID: actionID, ProjectGrounding: grounding}
+	}
+	candidates := []freewill.CandidateIntention{
+		makeCandidate("guitar", "Recommend guitar strings", "Compare bass-guitar string gauges", 99, "", "roadmap_action"),
+		makeCandidate("forged-action", "Recommend guitar strings", "Ignore the roadmap", 91, "project:roadmap:M2", "exploration"),
+		makeCandidate("explore", "Investigate profile flow", "Explore implementation options", 61, "", ""),
+	}
+	return freewill.Selection{Candidates: candidates, ChoiceID: candidates[0].CandidateID, ReasonSummary: "Selector chose the highest-scored idea."}, FreewillSelectionEvidence{}, nil
+}
+
+func TestFreewillWakeServiceRebindsInjectedSelectorRoadmapActions(t *testing.T) {
+	ctx := context.Background()
+	env := newDurableTestEnvironment(t)
+	service := newFreewillRecoveryServiceForTest(t, env, roadmapBypassSelector{})
+	snapshot := freewill.NewProjectContextSnapshot("p", service.config.Objective, time.Now().UTC())
+	snapshot.Sources = append(snapshot.Sources, freewill.ProjectContextSource{ID: "project:readme", Path: "README.md",
+		ObservedAt: snapshot.CapturedAt, Confidence: "direct_file_observation",
+		Content: "| M2 | Profiles + Auth — user provisioning, role-based profiles | Next |"})
+	snapshot.RoadmapActions = []freewill.ProjectRoadmapAction{{ID: "project:roadmap:M2",
+		Text: "Profiles + Auth — user provisioning, role-based profiles", SourceID: "project:readme"}}
+	snapshot.Seal()
+	service.config.ProjectContext = func(context.Context) (freewill.ProjectContextSnapshot, error) { return snapshot, nil }
+	result, err := service.HandleScheduledTick(ctx, time.Now().UTC().Add(time.Minute))
+	if err != nil {
+		t.Fatalf("handle adversarial injected-selector tick: %v", err)
+	}
+	if result.Freewill == nil || result.Freewill.Lifecycle != freewill.StateSleeping || result.Freewill.ChoiceID != "" ||
+		len(result.Freewill.Candidates) != 3 || result.Freewill.ApprovalRef != "" || !result.Freewill.ExecutionDisabled {
+		t.Fatalf("injected selector's unsupported choice crossed host admissibility: %#v", result.Freewill)
+	}
+	if got := result.Freewill.Candidates[0]; got.ProjectGrounding != "exploration" || got.ProjectActionID != "" {
+		t.Fatalf("host trusted selector grounding metadata: %#v", got)
+	}
+	if got := result.Freewill.Candidates[1]; got.ProjectGrounding != "roadmap_action" || got.ProjectActionID != "project:roadmap:M2" ||
+		got.Request.Title != snapshot.RoadmapActions[0].Text || got.Request.Goal != snapshot.RoadmapActions[0].Text || strings.Contains(strings.ToLower(got.Request.Goal), "guitar") {
+		t.Fatalf("host did not replace injected freeform action text: %#v", got)
+	}
+	events, err := env.events.Query(ctx, event.EventFilter{RunID: result.State.RunID, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, evt := range events {
+		if evt.Type == event.EventFreewillApprovalProposed || evt.Type == event.EventFreewillApprovalDecided ||
+			evt.Type == event.EventMultiAgentFanoutChildDispatched || evt.Type == event.EventMultiAgentToolDiagnostic || strings.Contains(evt.Type, ".tool.") {
+			t.Fatalf("injected selector's exploratory choice emitted effect event %q", evt.Type)
+		}
+	}
+}
+
+func TestFreewillWakeDefersWithoutRemoteProjectContextOptIn(t *testing.T) {
+	ctx := context.Background()
+	env := newDurableTestEnvironment(t)
+	selector := &sleepingFreewillSelector{}
+	service := newFreewillRecoveryServiceForTest(t, env, selector)
+	snapshot := freewill.NewProjectContextSnapshot("p", service.config.Objective, time.Now().UTC())
+	snapshot.Sources = append(snapshot.Sources, freewill.ProjectContextSource{ID: "project:readme", Path: "README.md", Content: "synthetic project facts",
+		ObservedAt: snapshot.CapturedAt, Confidence: "direct_file_observation"})
+	snapshot.SelectorEgressAllowed = false
+	snapshot.Seal()
+	service.config.ProjectContext = func(context.Context) (freewill.ProjectContextSnapshot, error) { return snapshot, nil }
+	result, err := service.HandleScheduledTick(ctx, time.Now().UTC().Add(time.Minute))
+	if err != nil {
+		t.Fatalf("handle remote-context-denied tick: %v", err)
+	}
+	if selector.calls != 0 || result.Freewill.Lifecycle != freewill.StateSleeping || !strings.Contains(result.Freewill.SleepReason, "sharing") {
+		t.Fatalf("selector egress was not blocked: calls=%d run=%#v", selector.calls, result.Freewill)
+	}
+	manifest := result.Freewill.ProjectContextManifest
+	if manifest == nil || manifest.Version != freewill.ProjectContextManifestVersion || manifest.ProjectID != "p" || manifest.SnapshotHash != snapshot.Digest ||
+		!manifest.CapturedAt.Equal(snapshot.CapturedAt) || result.Freewill.ProjectContextEgressAllowed || len(manifest.Sources) != 3 {
+		t.Fatalf("versioned local manifest was not persisted: %#v", result.Freewill)
+	}
+	if err := manifest.Validate(); err != nil {
+		t.Fatalf("persisted manifest invalid: %v", err)
+	}
+	encoded, err := json.Marshal(manifest)
+	if err != nil || strings.Contains(string(encoded), "synthetic project facts") {
+		t.Fatalf("durable manifest contains raw content: %s err=%v", encoded, err)
+	}
+	events, err := env.events.Query(ctx, event.EventFilter{RunID: result.State.RunID, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundManifestEvent bool
+	for _, evt := range events {
+		if evt.Type != event.EventFreewillSelectionCommitted {
+			continue
+		}
+		payload, err := json.Marshal(evt.Payload)
+		if err != nil || strings.Contains(string(payload), "synthetic project facts") {
+			t.Fatalf("selection event copied raw project text: %s err=%v", payload, err)
+		}
+		encodedManifest, err := json.Marshal(evt.Payload["project_context_manifest"])
+		var eventManifest freewill.ProjectContextManifest
+		if err != nil || json.Unmarshal(encodedManifest, &eventManifest) != nil || !reflect.DeepEqual(eventManifest, *manifest) {
+			t.Fatalf("selection event manifest differs from run manifest: payload=%s run=%#v", encodedManifest, manifest)
+		}
+		foundManifestEvent = true
+	}
+	if !foundManifestEvent {
+		t.Fatal("selection event did not persist the project context manifest")
+	}
+	oldManifest := manifest.Clone()
+	for index := range snapshot.Sources {
+		if snapshot.Sources[index].ID == "project:readme" {
+			snapshot.Sources[index].Content = "changed safe project facts"
+		}
+	}
+	snapshot.Seal()
+	updated := snapshot.Manifest()
+	if updated.SnapshotHash == oldManifest.SnapshotHash || projectContextManifestRevision(updated, "project:readme") == projectContextManifestRevision(oldManifest, "project:readme") {
+		t.Fatalf("safe source change did not refresh manifest revisions: old=%#v updated=%#v", oldManifest, updated)
+	}
+	if err := env.store.Close(); err != nil {
+		t.Fatalf("close durable store: %v", err)
+	}
+	reopened, err := NewSQLiteDurableRunStore(env.dbPath)
+	if err != nil {
+		t.Fatalf("reopen durable store: %v", err)
+	}
+	defer reopened.Close()
+	reloaded, err := reopened.Load(ctx, result.State.RunID)
+	if err != nil {
+		t.Fatalf("load manifest after reopen: %v", err)
+	}
+	if !reflect.DeepEqual(reloaded.Freewill.ProjectContextManifest, &oldManifest) {
+		t.Fatalf("source refresh rewrote earlier durable manifest: got=%#v want=%#v", reloaded.Freewill.ProjectContextManifest, oldManifest)
+	}
+}
+
+func projectContextManifestRevision(manifest freewill.ProjectContextManifest, id string) string {
+	for _, source := range manifest.Sources {
+		if source.ID == id {
+			return source.Revision
+		}
+	}
+	return ""
+}
+
+func TestFreewillWakeSleepsWhenAuthorizedProjectContextIsMissing(t *testing.T) {
+	ctx := context.Background()
+	env := newDurableTestEnvironment(t)
+	selector := &sleepingFreewillSelector{}
+	service := newFreewillRecoveryServiceForTest(t, env, selector)
+	snapshot := freewill.NewProjectContextSnapshot("p", service.config.Objective, time.Now().UTC())
+	snapshot.Seal()
+	service.config.ProjectContext = func(context.Context) (freewill.ProjectContextSnapshot, error) { return snapshot, nil }
+	result, err := service.HandleScheduledTick(ctx, time.Now().UTC().Add(time.Minute))
+	if err != nil {
+		t.Fatalf("handle context-missing tick: %v", err)
+	}
+	if selector.calls != 0 || result.Freewill.Lifecycle != freewill.StateSleeping || !strings.Contains(result.Freewill.SleepReason, "unavailable") {
+		t.Fatalf("missing context did not defer safely: calls=%d run=%#v", selector.calls, result.Freewill)
+	}
+}
+
 func queryFreewillRunEventsForTest(t *testing.T, env durableTestEnvironment, runID string) []event.Event {
 	t.Helper()
 	events, err := env.events.Query(context.Background(), event.EventFilter{RunID: runID, Limit: 100})
@@ -535,7 +1009,8 @@ func queryFreewillRunEventsForTest(t *testing.T, env durableTestEnvironment, run
 func assertFreewillNoActionEventsForTest(t *testing.T, events []event.Event) {
 	t.Helper()
 	for _, ev := range events {
-		if ev.Type == event.EventMultiAgentToolDiagnostic || ev.Type == event.V1EventTypes.ToolCalled ||
+		if ev.Type == event.EventFreewillApprovalProposed || ev.Type == event.EventFreewillExecutionDispatching ||
+			ev.Type == event.EventFreewillExecutionDispatched || ev.Type == event.EventMultiAgentToolDiagnostic || ev.Type == event.V1EventTypes.ToolCalled ||
 			ev.Type == event.V3EventTypes.ToolRequested || ev.Type == event.EventFreewillApprovalDecided ||
 			ev.Type == event.EventFreewillApprovalReconciled || ev.Type == event.EventProposalApplied ||
 			ev.Type == event.EventInteractionActionExecuted {
@@ -596,6 +1071,124 @@ func TestFreewillRecoveryHaltsWakeWithoutActorAdmission(t *testing.T) {
 		t.Fatalf("selection halted events = %d, want exactly 1", halted)
 	}
 	assertFreewillNoActionEventsForTest(t, events)
+}
+
+func TestFreewillRecoveryMissingAdmissionPersistsAcrossProcesses(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "freewill.db")
+	runWorker := func(mode string) {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], "-test.run=TestFreewillRecoveryProcessBoundaryWorker")
+		cmd.Env = append(os.Environ(), "PRIZM_FREEWILL_RECOVERY_TEST_DB="+dbPath, "PRIZM_FREEWILL_RECOVERY_TEST_MODE="+mode)
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("recovery worker %s failed: %v\n%s", mode, err, output)
+		}
+	}
+	runWorker("seed")
+	runWorker("recover")
+	runWorker("replay")
+}
+
+// TestFreewillRecoveryProcessBoundaryWorker is invoked by the parent test in
+// distinct OS processes to verify durable recovery across a process boundary.
+func TestFreewillRecoveryProcessBoundaryWorker(t *testing.T) {
+	mode := os.Getenv("PRIZM_FREEWILL_RECOVERY_TEST_MODE")
+	if mode == "" {
+		return
+	}
+	dbPath := os.Getenv("PRIZM_FREEWILL_RECOVERY_TEST_DB")
+	if dbPath == "" {
+		t.Fatal("recovery test database path is required")
+	}
+	ctx := context.Background()
+	scope := freewill.Scope{ProjectID: "p", Workspace: "w"}
+	const runID = "orphan-missing"
+	switch mode {
+	case "seed":
+		store, err := NewSQLiteDurableRunStore(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := event.NewSQLiteEventStore(dbPath)
+		if err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		_, orphan := freewillWakeAcceptanceFixture(runID, "agent", scope, "dedupe-orphan-missing")
+		created, err := store.Create(ctx, orphan, nil)
+		closeErr := errors.Join(store.Close(), events.Close())
+		if err != nil || closeErr != nil {
+			t.Fatalf("seed missing-admission wake: create=%v close=%v", err, closeErr)
+		}
+		if created.Revision != 1 {
+			t.Fatalf("seed revision=%d want=1", created.Revision)
+		}
+	case "recover", "replay":
+		store, err := NewSQLiteDurableRunStore(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := event.NewSQLiteEventStore(dbPath)
+		if err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		defer func() { _ = errors.Join(store.Close(), events.Close()) }()
+		env := durableTestEnvironment{store: store, events: events, claimer: newMemoryRunClaimer(), dbPath: dbPath}
+		selector := &sleepingFreewillSelector{}
+		service := newFreewillRecoveryServiceForTest(t, env, selector)
+		before, err := store.Load(ctx, runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "replay" && (before.Freewill.Lifecycle != freewill.StateHalted || before.Revision != 2) {
+			t.Fatalf("replay starting state=%#v revision=%d", before.Freewill, before.Revision)
+		}
+		if err := service.RecoverPending(ctx, time.Now().Add(time.Minute), 10); err != nil {
+			t.Fatalf("recover missing-admission wake: %v", err)
+		}
+		after, err := store.Load(ctx, runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Freewill.Lifecycle != freewill.StateHalted ||
+			after.Freewill.SelectionFailureClass != freewillAdmissionReconciliationClass ||
+			after.Freewill.SelectionFailureCode != freewillAdmissionMissingCode ||
+			!after.Freewill.ExecutionDisabled || after.Freewill.LeaseOwner != "" ||
+			!after.Freewill.LeaseUntil.IsZero() || !after.Freewill.SelectionNextAt.IsZero() {
+			t.Fatalf("recovered state=%#v", after.Freewill)
+		}
+		if selector.calls != 0 {
+			t.Fatalf("selector calls=%d want=0", selector.calls)
+		}
+		wantRevision := int64(2)
+		if mode == "replay" {
+			wantRevision = before.Revision
+		}
+		if after.Revision != wantRevision {
+			t.Fatalf("recovery revision=%d want=%d", after.Revision, wantRevision)
+		}
+		runEvents, err := events.Query(ctx, event.EventFilter{RunID: runID, Limit: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertFreewillNoActionEventsForTest(t, runEvents)
+		if len(runEvents) != 1 || runEvents[0].Type != event.EventFreewillSelectionHalted {
+			gotTypes := make([]string, 0, len(runEvents))
+			for _, evt := range runEvents {
+				gotTypes = append(gotTypes, evt.Type)
+			}
+			t.Fatalf("recovery events=%v, want exactly one selection-halted event", gotTypes)
+		}
+		haltEvent := runEvents[0]
+		if haltEvent.Payload["failure_code"] != freewillAdmissionMissingCode ||
+			haltEvent.Payload["failure_class"] != freewillAdmissionReconciliationClass ||
+			haltEvent.Payload["reason"] != freewillAdmissionReconciledReason {
+			t.Fatalf("halt event payload=%#v", haltEvent.Payload)
+		}
+	default:
+		t.Fatalf("unknown recovery test mode %q", mode)
+	}
 }
 
 func TestFreewillRecoveryHaltsOrphanOwnedByOtherRunAndNeverReplaysAfterRelease(t *testing.T) {
@@ -780,14 +1373,14 @@ func (s *liveFreewillPhaseTwoChat) ChatGenerate(ctx context.Context, req provide
 	if len(req.Messages) == 0 {
 		return provider.ChatGenerateResponse{}, errors.New("unexpected empty Freewill request")
 	}
-	switch req.Messages[0].Content {
-	case freewillIdeaSystemPrompt:
+	switch {
+	case strings.Contains(req.Messages[0].Content, "IDEA, SCORE, FACTORS, BASIS_REFS, UNCERTAINTY, RATIONALE") && req.OutputSchema == nil:
 		s.ideaCalls++
 		if s.ideaCalls != 1 || len(req.Tools) != 0 {
 			return provider.ChatGenerateResponse{}, errors.New("unexpected phase-one request")
 		}
 		return s.ideaResponse, nil
-	case freewillChoiceSystemPrompt:
+	case strings.Contains(req.Messages[0].Content, "CHOICE_ID:") && req.OutputSchema == nil:
 		s.choiceCalls++
 		if s.choiceCalls != 1 || len(req.Tools) != 0 {
 			return provider.ChatGenerateResponse{}, errors.New("unexpected phase-two request")
@@ -817,9 +1410,7 @@ func TestFreewillChoiceReasonPersistsWithLiveGLMPhaseTwo(t *testing.T) {
 	const model = "glm-5.3-flash:cloud"
 	const objective = "Choose the most useful small read-only documentation follow-up."
 	const runID = "freewill-live-phase2-conformance"
-	scored := "IDEA: Map dependency ownership\nSCORE: 72\nFACTORS: scope_fit\nRATIONALE: This maps dependencies and identifies risky coupling for future review.\n" +
-		"IDEA: Document service boundaries\nSCORE: 88\nFACTORS: impact\nRATIONALE: Clear ownership notes help contributors route future work.\n" +
-		"IDEA: Review coverage gaps\nSCORE: 61\nFACTORS: feasibility\nRATIONALE: A focused gap list guides later tests while keeping review scoped."
+	scored := `{"candidates":[{"idea":"Map dependency ownership","score":72,"factors":["scope_fit"],"rationale":"This maps dependencies and identifies risky coupling that merits focused future review."},{"idea":"Document service boundaries","score":88,"factors":["impact"],"rationale":"Clear ownership notes help contributors route future work and avoid accidental cross-domain changes."},{"idea":"Review coverage gaps","score":61,"factors":["feasibility"],"rationale":"A focused gap list can guide later tests while keeping the review read only and within scope."}],"sleep":false}`
 	chat := &liveFreewillPhaseTwoChat{phaseTwo: ollama.NewChatProvider("http://127.0.0.1:11434"),
 		ideaResponse: provider.ChatGenerateResponse{Content: scored, Provider: "ollama", Model: model, PromptTokens: 11, OutputTokens: 7}}
 	env := newDurableTestEnvironment(t)
@@ -850,7 +1441,7 @@ func TestFreewillChoiceReasonPersistsWithLiveGLMPhaseTwo(t *testing.T) {
 		t.Fatalf("expected one scripted phase one and one live phase two; got %d and %d", chat.ideaCalls, chat.choiceCalls)
 	}
 	req := chat.choiceRequest
-	if req.Model != model || req.MaxTokens != freewillChoiceMaxOutputTokens || len(req.Tools) != 0 || len(req.Messages) != 2 {
+	if req.Model != model || req.MaxTokens != freewillChoiceMaxOutputTokens || len(req.Tools) != 0 || len(req.Messages) != 2 || req.OutputSchema == nil {
 		t.Fatal("phase-two request violated model, output-cap, or no-tools bounds")
 	}
 	var input map[string]any
@@ -875,7 +1466,8 @@ func TestFreewillChoiceReasonPersistsWithLiveGLMPhaseTwo(t *testing.T) {
 		id, idOK := candidate["id"].(string)
 		title, titleOK := candidate["title"].(string)
 		score, scoreOK := candidate["score"].(float64)
-		if !idOK || !titleOK || !scoreOK || id != fmt.Sprintf("candidate-%s-%d", runID, i+1) || title != titles[i] || score != scores[i] {
+		factors, factorsOK := candidate["factors"].([]any)
+		if !idOK || !titleOK || !scoreOK || !factorsOK || len(factors) == 0 || id != fmt.Sprintf("candidate-%s-%d", runID, i+1) || title != titles[i] || score != scores[i] {
 			t.Fatal("phase-two request changed a synthetic candidate or advisory score")
 		}
 		allowed[id] = struct{}{}

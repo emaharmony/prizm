@@ -33,7 +33,7 @@ func NewGateExtractor(models []string, ollamaURL string, fallbackModel string) *
 		Models:        models,
 		OllamaURL:     strings.TrimRight(ollamaURL, "/"),
 		FallbackModel: fallbackModel,
-		HTTPClient:     &http.Client{Timeout: 30 * time.Second},
+		HTTPClient:     &http.Client{Timeout: 90 * time.Second}, // covers cold model loads; warm inference is ~2-5s
 	}
 }
 
