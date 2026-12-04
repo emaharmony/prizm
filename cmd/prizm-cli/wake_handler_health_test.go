@@ -154,3 +154,57 @@ func TestWakeActionChannelPrecedence(t *testing.T) {
 		t.Errorf("empty payload channel means no override: got %q", got)
 	}
 }
+
+func TestWakeActionEventTriggerGate(t *testing.T) {
+	// No config → cron-only, event triggers disabled.
+	wh := &WakeHandler{}
+	if wh.healthTriggersOnRunEnd() {
+		t.Fatal("default must be cron-only (no config)")
+	}
+	// trigger: event → enabled.
+	wh = &WakeHandler{cfg: &orchestrator.Config{Prizm: orchestrator.PrizmConfig{
+		WakeActions: map[string]orchestrator.WakeActionConfig{
+			"workflow_health_check": {Trigger: "event"},
+		},
+	}}}
+	if !wh.healthTriggersOnRunEnd() {
+		t.Error("trigger=event must enable run-end checks")
+	}
+	// trigger: cron explicitly → disabled.
+	wh = &WakeHandler{cfg: &orchestrator.Config{Prizm: orchestrator.PrizmConfig{
+		WakeActions: map[string]orchestrator.WakeActionConfig{
+			"workflow_health_check": {Trigger: "cron"},
+		},
+	}}}
+	if wh.healthTriggersOnRunEnd() {
+		t.Error("trigger=cron must NOT enable run-end checks")
+	}
+	// trigger: both → enabled.
+	wh = &WakeHandler{cfg: &orchestrator.Config{Prizm: orchestrator.PrizmConfig{
+		WakeActions: map[string]orchestrator.WakeActionConfig{
+			"workflow_health_check": {Trigger: "both"},
+		},
+	}}}
+	if !wh.healthTriggersOnRunEnd() {
+		t.Error("trigger=both must enable run-end checks")
+	}
+}
+
+func TestPingChannelForAction(t *testing.T) {
+	cfg := &orchestrator.Config{Prizm: orchestrator.PrizmConfig{
+		WakeActions: map[string]orchestrator.WakeActionConfig{
+			"workflow_health_check": {Channel: "cfg-chan"},
+		},
+	}}
+	if got := pingChannelForAction(cfg, "workflow_health_check"); got != "cfg-chan" {
+		t.Errorf("config channel must win: got %q", got)
+	}
+	// No config → code fallback.
+	if got := pingChannelForAction(nil, "workflow_health_check"); got == "" {
+		t.Error("code fallback expected for known action")
+	}
+	// Unknown action, no config → empty.
+	if got := pingChannelForAction(nil, "no_such_action"); got != "" {
+		t.Errorf("unknown action must resolve empty, got %q", got)
+	}
+}

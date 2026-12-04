@@ -1870,6 +1870,18 @@ func (cc *conversationContext) handleMessage(msg ChannelMessage) {
 		if finalSent {
 			return
 		}
+		// Publish run failure for event-driven wake triggers (health checks etc.)
+		// — success publishes <agent>.run.completed further down; failures had
+		// no NATS signal before this.
+		if status != "completed" && cc.natsConn != nil && result != nil {
+			failPayload, _ := json.Marshal(map[string]any{
+				"run_id":  runID,
+				"status":  status,
+				"message": message,
+				"v":       1,
+			})
+			_ = cc.natsConn.Publish(result.AgentID+".run.failed", failPayload)
+		}
 		finalSent = true
 		// Only send a final report if we haven't already delivered the response.
 		// If responseText was sent to Discord, don't send a duplicate status message.

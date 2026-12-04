@@ -287,7 +287,23 @@ type PrizmConfig struct {
 type WakeActionConfig struct {
 	// Channel is the Discord channel pings/results are sent to.
 	Channel string `yaml:"channel"`
+
+	// Trigger controls when the action runs:
+	//   "cron"  (default) — scheduler event only (prizm.task.scheduled)
+	//   "event"           — run-end events only (every agent run completion/failure)
+	//   "both"            — scheduled fires AND run-end events
+	// Only applies to actions that support event triggers (workflow_health_check).
+	Trigger string `yaml:"trigger"`
 }
+
+// WakeTriggerMode enumerates valid WakeActionConfig.Trigger values.
+type WakeTriggerMode string
+
+const (
+	WakeTriggerCron  WakeTriggerMode = "cron"
+	WakeTriggerEvent WakeTriggerMode = "event"
+	WakeTriggerBoth  WakeTriggerMode = "both"
+)
 
 // APIServerConfig configures HTTP API authentication and CORS.
 type APIServerConfig struct {

@@ -3,13 +3,20 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/emaharmony/prizm/internal/adapter/builtin/discordbot"
+	"github.com/emaharmony/prizm/internal/orchestrator"
 )
 
 // workflowHealthCheck is a deterministic (zero-token) scheduled action that
@@ -88,10 +95,10 @@ func workflowHealthCheckRun(wh *WakeHandler, dataDir, logPath string) string {
 type healthFinding struct {
 	Kind    string // error | dead-model | scheduler | binary-drift | log-truncated
 	Count   int
-	Summary string      // human-readable, first line of the signature
-	Last    string      // timestamp of the most recent occurrence
-	Example string      // sample log line for identification
-	Lines   []string    // supporting detail lines (bounded)
+	Summary string   // human-readable, first line of the signature
+	Last    string   // timestamp of the most recent occurrence
+	Example string   // sample log line for identification
+	Lines   []string // supporting detail lines (bounded)
 }
 
 // healthMaxFindings caps the report size so a bad night can't flood the chat.
@@ -125,6 +132,81 @@ var healthQuietLines = []*regexp.Regexp{
 	regexp.MustCompile(`FREEWILL-NOTIFY.*idempotency key reused`),
 	// memory tool skip: needs trusted serve workspace (known V-scope gap)
 	regexp.MustCompile(`scoped prompt memory requires trusted workspace`),
+}
+
+// healthTriggersOnRunEnd reports whether the workflow_health_check action is
+// configured to fire on run-end events (trigger "event" or "both").
+func (wh *WakeHandler) healthTriggersOnRunEnd() bool {
+	if wh.cfg == nil {
+		return false
+	}
+	wc, ok := wh.cfg.Prizm.WakeActions["workflow_health_check"]
+	if !ok {
+		return false // default trigger is cron-only
+	}
+	return wc.Trigger == string(orchestrator.WakeTriggerEvent) || wc.Trigger == string(orchestrator.WakeTriggerBoth)
+}
+
+// subscribeRunEndHealth subscribes to agent run completion/failure subjects and
+// runs the workflow health check after executions end. Subjects:
+//   - <agent>.run.completed (published in cmd_serve after successful runs)
+//   - <agent>.run.failed    (published on failure paths)
+//
+// Wildcards keep this config-agnostic: any agent id matches, and the scan is
+// cheap (cursor-deduped log read, zero LLM tokens).
+func (wh *WakeHandler) subscribeRunEndHealth() error {
+	if wh.natsConn == nil || !wh.healthTriggersOnRunEnd() {
+		return nil
+	}
+	pending := int32(0)
+	runCheck := func(kind string) func(msg *nats.Msg) {
+		return func(msg *nats.Msg) {
+			// Coalesce bursts: one scan per notification batch. CAS on pending
+			// 0→1 means the first message of a burst schedules the scan; the
+			// rest see pending==1 and drop. The scan itself resets the flag.
+			if !atomic.CompareAndSwapInt32(&pending, 0, 1) {
+				return
+			}
+			go func() {
+				defer atomic.StoreInt32(&pending, 0)
+				time.Sleep(2 * time.Second) // let burst siblings land
+				result := wh.workflowHealthCheck()
+				if result == "" {
+					log.Printf("[WAKE] run-end health check clean (%s)", kind)
+					return
+				}
+				log.Printf("[WAKE] run-end health check flagged findings (%s)", kind)
+				if wh.bot != nil {
+					wh.bot.Send(&discordbot.OutboundMessage{
+						ChannelID: pingChannelForAction(wh.cfg, "workflow_health_check"),
+						Content:   result,
+					})
+				}
+			}()
+		}
+	}
+	for _, subj := range []string{"*.run.completed", "*.run.failed"} {
+		if _, err := wh.natsConn.Subscribe(subj, runCheck(subj)); err != nil {
+			return fmt.Errorf("subscribe to %s: %w", subj, err)
+		}
+		log.Printf("[WAKE] subscribed to %s (health check trigger)", subj)
+	}
+	return nil
+}
+
+// pingChannelForAction resolves the ping destination for an action using the
+// full precedence ladder (payload-independent: config override, then code
+// fallback).
+func pingChannelForAction(cfg *orchestrator.Config, action string) string {
+	if cfg != nil && cfg.Prizm.WakeActions != nil {
+		if wc, ok := cfg.Prizm.WakeActions[action]; ok && wc.Channel != "" {
+			return wc.Channel
+		}
+	}
+	if def, ok := knownActions[action]; ok {
+		return def.ChannelID
+	}
+	return ""
 }
 
 // matchDeadModel returns the dead model name referenced in a log line, or "".
@@ -175,9 +257,9 @@ func (wh *WakeHandler) healthLogPath() string {
 
 // healthState persists the scan cursor between runs.
 type healthState struct {
-	LogOffset  int64  `json:"log_offset"`
-	LastScan   string `json:"last_scan"`
-	LogBaseline bool  `json:"log_baseline"`
+	LogOffset   int64  `json:"log_offset"`
+	LastScan    string `json:"last_scan"`
+	LogBaseline bool   `json:"log_baseline"`
 }
 
 func healthStatePath(dataDir string) string {
@@ -198,8 +280,8 @@ func wh_stateFor(dataDir string) healthState {
 	raw, err := os.ReadFile(healthStatePath(dataDir))
 	if err == nil {
 		if json.Unmarshal(raw, &st) != nil {
-		return healthState{}
-	}
+			return healthState{}
+		}
 	}
 	return st
 }

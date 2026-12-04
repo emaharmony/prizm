@@ -318,6 +318,13 @@ func (wh *WakeHandler) Start() error {
 	}
 	log.Printf("[WAKE] subscribed to prizm.workflow.start")
 
+	// Event-driven health checks: run the workflow audit when agent
+	// executions end (completion or failure). Trigger is config-gated:
+	// prizm.wake_actions.workflow_health_check.trigger = event|both.
+	if err := wh.subscribeRunEndHealth(); err != nil {
+		log.Printf("[WAKE] WARN run-end health trigger unavailable: %v", err)
+	}
+
 	return nil
 }
 
