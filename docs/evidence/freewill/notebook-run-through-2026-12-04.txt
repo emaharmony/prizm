@@ -1,0 +1,27 @@
+Captured Go test stdout; path-only redaction replaces the local profile prefix with %USERPROFILE%.
+=== RUN   TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport
+    freewill_one_cycle_acceptance_test.go:208: NOTEBOOK_EVIDENCE mode=synthetic disposable local fixture; approval decisions are test inputs, not live owner approvals
+    freewill_one_cycle_acceptance_test.go:311: NOTEBOOK_EVIDENCE source_repo=%USERPROFILE%\AppData\Local\Temp\TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport615501731\002 source_file=%USERPROFILE%\AppData\Local\Temp\TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport615501731\002\NOTEBOOK.md source_before="Notebook starts here.\n"
+    freewill_one_cycle_acceptance_test.go:312: NOTEBOOK_EVIDENCE intention_gate_before_decision approval_ref=appr_01M8ZRVC2FPJ5XAN4YA5RVMWBY approval_status=pending source_unchanged=true dispatch_starts=0
+2026/12/04 00:36:20 INFO role entered run_id=run_66bb4b6d426251507d31dddf80 workflow_id=multi-agent-software-task role=planner iteration=1
+2026/12/04 00:36:20 INFO role entered run_id=run_66bb4b6d426251507d31dddf80 workflow_id=multi-agent-software-task role=developer iteration=1
+    freewill_one_cycle_acceptance_test.go:321: NOTEBOOK_EVIDENCE intention_decision=grant fixture_actor=owner approval_status=approved
+    freewill_one_cycle_acceptance_test.go:340: NOTEBOOK_EVIDENCE child_workspace=%USERPROFILE%\AppData\Local\Temp\TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport615501731\002\.prizm\worktrees\run_66bb4b6d426251507d31dddf80 notebook_before_patch_approval="Notebook starts here.\n" patch_approval_status=pending
+    freewill_one_cycle_acceptance_test.go:354: NOTEBOOK_EVIDENCE patch_decision=approve fixture_actor=patch-owner approval_status=approved target_paths=[NOTEBOOK.md]
+    freewill_one_cycle_acceptance_test.go:355: NOTEBOOK_EVIDENCE approved_unified_diff:
+        diff --git a/NOTEBOOK.md b/NOTEBOOK.md
+        --- a/NOTEBOOK.md
+        +++ b/NOTEBOOK.md
+        @@ -1 +1,2 @@
+         Notebook starts here.
+        +Synthetic Freewill note: completed the bounded task.
+2026/12/04 00:36:35 INFO role entered run_id=run_66bb4b6d426251507d31dddf80 workflow_id=multi-agent-software-task role=tester iteration=1
+2026/12/04 00:36:35 INFO role entered run_id=run_66bb4b6d426251507d31dddf80 workflow_id=multi-agent-software-task role=reviewer iteration=1
+2026/12/04 00:36:35 INFO run completed run_id=run_66bb4b6d426251507d31dddf80 workflow_id=multi-agent-software-task
+    freewill_one_cycle_acceptance_test.go:364: NOTEBOOK_EVIDENCE after_first_apply file=%USERPROFILE%\AppData\Local\Temp\TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport615501731\002\.prizm\worktrees\run_66bb4b6d426251507d31dddf80\NOTEBOOK.md content="Notebook starts here.\r\nSynthetic Freewill note: completed the bounded task.\r\n"
+    freewill_one_cycle_acceptance_test.go:369: NOTEBOOK_EVIDENCE source_after_apply file=%USERPROFILE%\AppData\Local\Temp\TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport615501731\002\NOTEBOOK.md content="Notebook starts here.\n" source_content_unchanged=true
+    freewill_one_cycle_acceptance_test.go:382: NOTEBOOK_EVIDENCE terminal_finalization workspace_cleaned=true notebook_file_after_finalize=absent source_file_retained=%USERPROFILE%\AppData\Local\Temp\TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport615501731\002\NOTEBOOK.md
+    freewill_one_cycle_acceptance_test.go:512: NOTEBOOK_EVIDENCE after_completed_child_replay_same_process notebook_file=absent; workspace_was_already_removed_by_terminal_finalization; duplicate_note_content_not_observable; process_restart_not_tested
+--- PASS: TestFreewillOneCycleRequiresTwoApprovalsAndProjectsDurableReport (16.83s)
+PASS
+ok  	github.com/emaharmony/prizm/cmd/prizm-cli	17.101s
