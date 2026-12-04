@@ -165,6 +165,17 @@ type FreewillConfig struct {
 	// local record-only renegotiation proof. It is disabled by default.
 	PromiseConfirmation FreewillPromiseConfirmationConfig `yaml:"promise_confirmation,omitempty"`
 	MemoryContext       FreewillMemoryContextConfig       `yaml:"memory_context,omitempty"`
+	// QuietHoursEnabled opts in to the idle-journaling experiment: when a
+	// scheduled wake ends in sleep (nothing to propose), the selector may
+	// append one private, agent-authored entry to the journal file. The body
+	// is exactly what the agent wrote - no topics, templates, or seeds are
+	// supplied by the host. Fail-closed: disabled unless explicitly enabled,
+	// and an unwritable journal never blocks the wake from completing.
+	QuietHoursEnabled bool `yaml:"quiet_hours_enabled,omitempty"`
+	// QuietHoursOwnerID binds the journaling wake to one explicit owner identity.
+	QuietHoursOwnerID string `yaml:"quiet_hours_owner_id,omitempty"`
+	// QuietHoursJournalPath is the append-only journal file (agent-owned).
+	QuietHoursJournalPath string `yaml:"quiet_hours_journal_path,omitempty"`
 	// NotifyChannelID optionally relays curated Freewill lifecycle events
 	// (proposals, decisions, denials, halts) to a Discord channel. Empty = off.
 	NotifyChannelID string `yaml:"notify_channel_id,omitempty"`

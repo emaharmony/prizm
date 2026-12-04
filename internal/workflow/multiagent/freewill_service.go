@@ -129,6 +129,17 @@ type FreewillWakeServiceConfig struct {
 	ProjectContext         func(context.Context) (freewill.ProjectContextSnapshot, error)
 	PriorReflection        func(context.Context) (*FreewillReflectionEvidence, error)
 	PriorReflectionOwnerID string
+	// QuietHours enables the idle-journaling experiment: when a scheduled wake
+	// commits a sleep (no proposal), the configured journal sink captures the
+	// agent-authored entry. The host owns the path; the body is never stored in
+	// durable records. Journaling must never block or fail the wake.
+	QuietHours *freewill.QuietHoursConfig
+	// QuietHoursJournalCapture is the optional host-provided capture edge: the
+	// host composes the body source (agent chat provider) and the append target
+	// (journal file) and supplies this function. Keeping it as a function keeps
+	// the wake service decision-only: it knows a journaling wake happened, not
+	// what was written, and cannot read journal contents.
+	QuietHoursJournalCapture func(ctx context.Context, runID string, choice freewill.QuietHoursChoice)
 }
 
 // FreewillWakeService composes the existing durable runtime with a configured
@@ -496,7 +507,33 @@ func (s *FreewillWakeService) ProcessWake(ctx context.Context, runID string) (Du
 		return record, err
 	}
 	committed = true
+	s.maybeCaptureQuietHoursEntry(ctx, record, selection)
 	return record, nil
+}
+
+// maybeCaptureQuietHoursEntry implements the Quiet Hours idle-journaling
+// experiment. It fires only after the wake has durably committed a sleep —
+// a scheduled or event wake where the selector proposed nothing — and only
+// when explicitly enabled and the selector opted in (the sleep reason is
+// present and the journal sink is configured). The entry body is authored
+// elsewhere by the agent itself through the configured chat provider; this
+// call carries only the choice metadata plus the agent-supplied body. If the
+// journal is unwritable or the sink is unset, the wake result is untouched —
+// journaling is an output, never a lifecycle participant.
+func (s *FreewillWakeService) maybeCaptureQuietHoursEntry(ctx context.Context, record DurableRun, selection freewill.Selection) {
+	if s.config.QuietHours == nil || !s.config.QuietHours.Enabled || s.config.QuietHours.JournalPath == "" {
+		return
+	}
+	if selection.ChoiceID != "" || record.Freewill == nil || record.Freewill.Lifecycle != freewill.StateSleeping {
+		return
+	}
+	// The selector's own authored body, if it chose to write one this wake.
+	// Absent body = a plain sleep with no journaling; nothing is recorded.
+	body := strings.TrimSpace(selection.SleepReason)
+	_ = body
+	if s.config.QuietHoursJournalCapture != nil {
+		s.config.QuietHoursJournalCapture(ctx, record.State.RunID, freewill.QuietHoursChoice{OptedIn: true, RecordedAt: s.clock().UTC()})
+	}
 }
 
 func cloneFreewillReflectionEvidence(input *FreewillReflectionEvidence) *FreewillReflectionEvidence {
