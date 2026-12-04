@@ -1,4 +1,4 @@
-// Package tool provides Prism's built-in tools — the actions an AI agent can request
+// Package tool provides Prizm's built-in tools — the actions an AI agent can request
 // during a run. Each tool is a named function that takes JSON input and returns a result.
 //
 // Built-in tools (V1): echo, list_dir, read_file — read-only, always allowed.
@@ -20,6 +20,8 @@ package tool
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -28,7 +30,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/emaharmony/prism/internal/safety"
+	"github.com/emaharmony/prizm/internal/gitx"
+	"github.com/emaharmony/prizm/internal/safety"
 )
 
 // EchoTool returns whatever text is passed in. Always approved by policy.
@@ -161,7 +164,10 @@ func (t *ReadFileTool) Description() string {
 func (t *ReadFileTool) Schema() ToolSchema {
 	return ToolSchema{
 		Input: map[string]ParamSpec{
-			"path": {Type: "string", Description: "Path to the file. Use an absolute path for projects outside the workspace, or a path relative to the workspace root", Required: true},
+			"path":       {Type: "string", Description: "Path to the file. Use an absolute path for projects outside the workspace, or a path relative to the workspace root", Required: true},
+			"start_line": {Type: "integer", Description: "One-based first line to return. Defaults to 1.", Required: false},
+			"max_lines":  {Type: "integer", Description: "Maximum number of lines to return. Useful for previewing large files without loading the entire content into context. 0 or omitted means no limit.", Required: false},
+			"max_bytes":  {Type: "integer", Description: "Maximum UTF-8 bytes of complete source lines to return. A single line larger than this bound fails instead of being truncated.", Required: false},
 		},
 		Output: ParamSpec{Type: "string", Description: "The file contents"},
 	}
@@ -226,14 +232,112 @@ func (t *ReadFileTool) Execute(ctx context.Context, input map[string]any) (ToolR
 		}, nil
 	}
 
+	content := string(data)
+	lines := strings.Split(content, "\n")
+	totalLines := len(lines)
+	startLine, err := optionalPositiveInt(input, "start_line", 1)
+	if err != nil || startLine > totalLines {
+		if err == nil {
+			err = fmt.Errorf("start_line %d exceeds total lines %d", startLine, totalLines)
+		}
+		return ToolResult{Success: false, Error: err.Error()}, nil
+	}
+	maxLines, err := optionalNonNegativeInt(input, "max_lines", 0)
+	if err != nil {
+		return ToolResult{Success: false, Error: err.Error()}, nil
+	}
+	maxBytes, err := optionalNonNegativeInt(input, "max_bytes", 0)
+	if err != nil {
+		return ToolResult{Success: false, Error: err.Error()}, nil
+	}
+	end := totalLines
+	if maxLines > 0 && startLine-1+maxLines < end {
+		end = startLine - 1 + maxLines
+	}
+	selected := lines[startLine-1 : end]
+	if maxBytes > 0 {
+		used := 0
+		kept := 0
+		for i, line := range selected {
+			lineBytes := len([]byte(line))
+			if i > 0 {
+				lineBytes++
+			}
+			if used+lineBytes > maxBytes {
+				if kept == 0 {
+					return ToolResult{Success: false, Error: fmt.Sprintf("line %d is %d bytes and exceeds max_bytes %d", startLine, len([]byte(line)), maxBytes)}, nil
+				}
+				break
+			}
+			used += lineBytes
+			kept++
+		}
+		selected = selected[:kept]
+		end = startLine - 1 + kept
+	}
+	content = strings.Join(selected, "\n")
+	legacyNotice := maxBytes == 0 && startLine == 1
+	if legacyNotice && end < totalLines {
+		content += fmt.Sprintf("\n\n... (%d more lines, use read_file with a larger max_lines or without max_lines to see the rest)", totalLines-end)
+	}
+	sum := sha256.Sum256(data)
+	canonicalPath := filepath.ToSlash(pathVal)
+	if rel, relErr := filepath.Rel(t.WorkspaceRoot, resolvedPath); relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		canonicalPath = filepath.ToSlash(rel)
+	}
+
 	return ToolResult{
 		Success: true,
 		Output: map[string]any{
-			"path":    pathVal,
-			"content": string(data),
-			"size":    len(data),
+			"path":           pathVal,
+			"canonical_path": canonicalPath,
+			"content":        content,
+			"size":           len(data),
+			"sha256":         hex.EncodeToString(sum[:]),
+			"start_line":     startLine,
+			"end_line":       end,
+			"total_lines":    totalLines,
+			"has_more":       end < totalLines,
 		},
 	}, nil
+}
+
+func optionalPositiveInt(input map[string]any, key string, fallback int) (int, error) {
+	value, ok := input[key]
+	if !ok {
+		return fallback, nil
+	}
+	n, ok := numericInt(value)
+	if !ok || n <= 0 {
+		return 0, fmt.Errorf("parameter %q must be a positive integer", key)
+	}
+	return n, nil
+}
+
+func optionalNonNegativeInt(input map[string]any, key string, fallback int) (int, error) {
+	value, ok := input[key]
+	if !ok {
+		return fallback, nil
+	}
+	n, ok := numericInt(value)
+	if !ok || n < 0 {
+		return 0, fmt.Errorf("parameter %q must be a non-negative integer", key)
+	}
+	return n, nil
+}
+
+func numericInt(value any) (int, bool) {
+	switch n := value.(type) {
+	case int:
+		return n, true
+	case float64:
+		if n != float64(int(n)) {
+			return 0, false
+		}
+		return int(n), true
+	default:
+		return 0, false
+	}
 }
 
 // WriteFileDryRunTool previews what a file write would look like. It does NOT
@@ -309,7 +413,7 @@ func (t *WriteFileDryRun) Execute(ctx context.Context, input map[string]any) (To
 // runs/<run_id>/approvals/<approval_id>.json with the proposed content.
 // A human operator must review and approve before the file is actually written.
 //
-// This is the core of V4's safety model: the model proposes, Prism validates,
+// This is the core of V4's safety model: the model proposes, Prizm validates,
 // the human decides.
 //
 // Policy: requires_approval (creates a pending approval, blocks until human decides).
@@ -319,6 +423,66 @@ type WriteFileProposal struct {
 	AllowedPaths  []string
 	// Emit is called to emit events.
 	Emit func(eventType, source string, payload map[string]any)
+}
+
+// ApplyPatchProposal validates one bounded unified diff against an exact clean
+// Git state. Execute is non-mutating; the patch is applied only by the mutation
+// executor after the persisted approval is granted.
+type ApplyPatchProposal struct {
+	WorkspaceRoot string
+	AllowedPaths  []string
+}
+
+func (t *ApplyPatchProposal) Name() string { return "apply_patch_proposal" }
+func (t *ApplyPatchProposal) Description() string {
+	return "Proposes one atomic patch for approval. Use patch plus base_sha for a complete unified diff, or the host-adapted single-new-file intent path plus content. The host supplies the trusted base for intents; this tool never modifies the worktree."
+}
+func (t *ApplyPatchProposal) Schema() ToolSchema {
+	return ToolSchema{Input: map[string]ParamSpec{
+		"patch":    {Type: "string", Description: "Complete unified diff (provide together with base_sha)", Required: false},
+		"base_sha": {Type: "string", Description: "Exact git HEAD SHA for a complete unified diff (omit for path/content intent)", Required: false},
+		"path":     {Type: "string", Description: "Workspace-relative path for one new file (provide together with content)", Required: false},
+		"content":  {Type: "string", Description: "Bounded content for one new file (provide together with path)", Required: false},
+	}, Output: ParamSpec{Type: "object", Description: "Approval identity, exact patch plan, and changed paths"}}
+}
+func (t *ApplyPatchProposal) Execute(ctx context.Context, input map[string]any) (ToolResult, error) {
+	patch, patchOK := input["patch"].(string)
+	base, baseOK := input["base_sha"].(string)
+	if !patchOK || strings.TrimSpace(patch) == "" {
+		return ToolResult{Success: false, Error: "required parameter 'patch' must be a non-empty string", FailureEffect: FailureEffectNoEffects}, nil
+	}
+	if !baseOK || strings.TrimSpace(base) == "" {
+		return ToolResult{Success: false, Error: "required parameter 'base_sha' must be a non-empty string", FailureEffect: FailureEffectNoEffects}, nil
+	}
+	var plan gitx.PatchPlan
+	var err error
+	if basis, ok := gitx.TrustedTreeBasisFromContext(ctx); ok {
+		if strings.TrimSpace(base) != basis.BaseSHA {
+			return ToolResult{Success: false, Error: "base_sha does not match trusted patch basis", FailureEffect: FailureEffectNoEffects}, nil
+		}
+		plan, err = gitx.PlanPatchOnTrustedTree(ctx, t.WorkspaceRoot, patch, basis)
+	} else {
+		plan, err = gitx.PlanPatch(ctx, t.WorkspaceRoot, patch, base)
+	}
+	if err != nil {
+		return ToolResult{Success: false, Error: err.Error(), FailureEffect: FailureEffectNoEffects}, nil
+	}
+	roots := append([]string(nil), t.AllowedPaths...)
+	if len(roots) == 0 {
+		roots = []string{t.WorkspaceRoot}
+	}
+	for _, path := range plan.Paths {
+		absolute := filepath.Join(t.WorkspaceRoot, filepath.FromSlash(path))
+		if _, err := safety.ResolveAndContainMulti(roots, absolute); err != nil {
+			return ToolResult{Success: false, Error: fmt.Sprintf("patch path %q is outside configured write roots: %v", path, err), FailureEffect: FailureEffectNoEffects}, nil
+		}
+	}
+	return ToolResult{Success: true, Output: map[string]any{
+		"mutation_type": "apply_patch", "target_path": fmt.Sprintf("%d files", len(plan.Paths)),
+		"paths": plan.Paths, "base_sha": plan.BaseSHA, "base_tree": plan.BaseTree, "planning_tree": plan.PlanningTree,
+		"expected_tree": plan.ExpectedTree, "patch_sha256": plan.PatchSHA256,
+		"preview": fmt.Sprintf("Atomic patch changing %d files at %s", len(plan.Paths), plan.BaseSHA),
+	}}, nil
 }
 
 // ApprovalProxy wraps an approval.Approval for storage.
@@ -385,7 +549,8 @@ func (t *WriteFileProposal) Execute(ctx context.Context, input map[string]any) (
 		return ToolResult{Success: false, Error: fmt.Sprintf("content size %d exceeds 1MB limit", len(content))}, nil
 	}
 
-	// Generate approval ID and create artifact
+	// Generate distinct proposal and approval identities.
+	proposalID := fmt.Sprintf("prop_%d", time.Now().UnixNano())
 	approvalID := fmt.Sprintf("appr_%d", time.Now().UnixNano())
 
 	// Build preview
@@ -400,7 +565,8 @@ func (t *WriteFileProposal) Execute(ctx context.Context, input map[string]any) (
 
 	// Emit mutation.proposed and approval.requested events
 	if t.Emit != nil {
-		t.Emit("prism.mutation.proposed", "prism-tool-executor", map[string]any{
+		t.Emit("prizm.mutation.proposed", "prizm-tool-executor", map[string]any{
+			"proposal_id":     proposalID,
 			"approval_id":     approvalID,
 			"mutation_type":   "write_file",
 			"target_path":     pathVal,
@@ -408,7 +574,8 @@ func (t *WriteFileProposal) Execute(ctx context.Context, input map[string]any) (
 			"policy_decision": "requires_approval",
 			"policy_reason":   "file writes require explicit approval",
 		})
-		t.Emit("prism.approval.requested", "prism-tool-executor", map[string]any{
+		t.Emit("prizm.approval.requested", "prizm-tool-executor", map[string]any{
+			"proposal_id":     proposalID,
 			"approval_id":     approvalID,
 			"mutation_type":   "write_file",
 			"target_path":     pathVal,
@@ -420,13 +587,14 @@ func (t *WriteFileProposal) Execute(ctx context.Context, input map[string]any) (
 	return ToolResult{
 		Success: true,
 		Output: map[string]any{
+			"proposal_id":    proposalID,
 			"approval_id":    approvalID,
 			"mutation_type":  "write_file",
 			"target_path":    pathVal,
 			"content_length": len(content),
 			"preview":        preview,
 			"status":         "pending_approval",
-			"instruction":    "Use 'prism approval approve <approval_id> --by <name>' or 'prism approval deny <approval_id> --by <name>' to proceed.",
+			"instruction":    "Use 'prizm approval approve <approval_id> --by <name>' or 'prizm approval deny <approval_id> --by <name>' to proceed.",
 		},
 	}, nil
 }
@@ -483,7 +651,7 @@ func (t *WriteFileDirect) Execute(ctx context.Context, input map[string]any) (To
 		return ToolResult{Success: false, Error: fmt.Sprintf("failed to write file: %v", err)}, nil
 	}
 	if t.Emit != nil {
-		t.Emit("prism.mutation.applied", "prism-tool-executor", map[string]any{
+		t.Emit("prizm.mutation.applied", "prizm-tool-executor", map[string]any{
 			"mutation_type": "write_file",
 			"target_path":   absPath,
 			"content_size":  len(content),
@@ -536,14 +704,14 @@ func (t *CreateDirectoryProposal) Execute(ctx context.Context, input map[string]
 	approvalID := fmt.Sprintf("appr_%d", time.Now().UnixNano())
 	preview := fmt.Sprintf("Create directory: %s", absPath)
 	if t.Emit != nil {
-		t.Emit("prism.mutation.proposed", "prism-tool-executor", map[string]any{
+		t.Emit("prizm.mutation.proposed", "prizm-tool-executor", map[string]any{
 			"approval_id":     approvalID,
 			"mutation_type":   "create_directory",
 			"target_path":     pathVal,
 			"policy_decision": "requires_approval",
 			"policy_reason":   "directory creation requires explicit approval",
 		})
-		t.Emit("prism.approval.requested", "prism-tool-executor", map[string]any{
+		t.Emit("prizm.approval.requested", "prizm-tool-executor", map[string]any{
 			"approval_id":     approvalID,
 			"mutation_type":   "create_directory",
 			"target_path":     pathVal,
@@ -561,7 +729,7 @@ func (t *CreateDirectoryProposal) Execute(ctx context.Context, input map[string]
 			"resolved_path": absPath,
 			"preview":       preview,
 			"status":        "pending_approval",
-			"instruction":   "Use 'prism approval approve <approval_id> --by <name>' or 'prism approval deny <approval_id> --by <name>' to proceed.",
+			"instruction":   "Use 'prizm approval approve <approval_id> --by <name>' or 'prizm approval deny <approval_id> --by <name>' to proceed.",
 		},
 	}, nil
 }
@@ -623,7 +791,7 @@ func (t *CreateDirectoryDirect) Execute(ctx context.Context, input map[string]an
 		return ToolResult{Success: false, Error: fmt.Sprintf("failed to create directory: %v", err)}, nil
 	}
 	if t.Emit != nil {
-		t.Emit("prism.mutation.applied", "prism-tool-executor", map[string]any{
+		t.Emit("prizm.mutation.applied", "prizm-tool-executor", map[string]any{
 			"mutation_type": "create_directory",
 			"target_path":   absPath,
 		})
@@ -678,7 +846,7 @@ var skipDirs = map[string]bool{
 	".git": true, ".svn": true, ".hg": true,
 	"node_modules": true, "vendor": true, "__pycache__": true,
 	".next": true, ".cache": true, "dist": true, "build": true, "out": true,
-	"bin": true, ".prism": true, "runs": true,
+	"bin": true, ".prizm": true, "runs": true,
 }
 
 // skipExtensions are file extensions that indicate binary/non-code files.
@@ -931,6 +1099,7 @@ func RegisterBuiltinsV4(registry *Registry, workspaceRoot string, maxFileSize in
 func RegisterBuiltinsV4WithRoots(registry *Registry, workspaceRoot string, maxFileSize int64, readRoots, writeRoots []string, protectedBranch string) *Registry {
 	RegisterBuiltinsWithRoots(registry, workspaceRoot, maxFileSize, readRoots, writeRoots)
 	registry.Register(&WriteFileProposal{WorkspaceRoot: workspaceRoot, AllowedPaths: writeRoots})
+	registry.Register(&ApplyPatchProposal{WorkspaceRoot: workspaceRoot, AllowedPaths: writeRoots})
 	registry.Register(&CreateDirectoryProposal{WorkspaceRoot: workspaceRoot, AllowedPaths: writeRoots})
 
 	if protectedBranch == "" {

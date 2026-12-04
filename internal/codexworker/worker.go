@@ -1,4 +1,4 @@
-// Package codexworker runs subscription-backed Codex CLI tasks for Prism.
+// Package codexworker runs subscription-backed Codex CLI tasks for Prizm.
 package codexworker
 
 import (
@@ -15,12 +15,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/emaharmony/prism/internal/crossprism"
+	"github.com/emaharmony/prizm/internal/crossprizm"
 )
 
 const (
-	DefaultSandbox        = "workspace-write"
-	DefaultApprovalPolicy = "on-request"
+	// Legacy Codex worker delegation is report-only. Mutating delivery belongs
+	// to the durable graph's proposal/approval/worktree path.
+	DefaultSandbox        = "read-only"
+	DefaultApprovalPolicy = "never"
 	DefaultTimeoutMinutes = 30
 	DefaultMaxConcurrency = 1
 )
@@ -70,6 +72,12 @@ func New(cfg Config) (*Worker, error) {
 // NewWithRunner creates a worker with an injected command runner.
 func NewWithRunner(cfg Config, runner Runner) (*Worker, error) {
 	cfg = NormalizeConfig(cfg)
+	// This worker is also used by local and Cross-Prizm delegation. Never let
+	// either bypass the canonical graph mutation boundary through Codex native
+	// tools, even when an older configuration requests workspace-write.
+	cfg.Sandbox = DefaultSandbox
+	cfg.ApprovalPolicy = DefaultApprovalPolicy
+	cfg.CaptureDiff = false
 	if err := ValidateConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -105,7 +113,7 @@ func NormalizeConfig(cfg Config) Config {
 		cfg.MaxConcurrency = DefaultMaxConcurrency
 	}
 	if cfg.DataDir == "" {
-		cfg.DataDir = filepath.Join(".", ".prism", "data", "codex")
+		cfg.DataDir = filepath.Join(".", ".prizm", "data", "codex")
 	}
 	return cfg
 }
@@ -134,7 +142,7 @@ func ValidateConfig(cfg Config) error {
 	return nil
 }
 
-// RunTask runs Codex for an existing Prism task.
+// RunTask runs Codex for an existing Prizm task.
 func (w *Worker) RunTask(ctx context.Context, taskID, description string, contextData map[string]any) (map[string]any, error) {
 	if !w.cfg.Enabled {
 		return nil, fmt.Errorf("codexworker: disabled")
@@ -170,13 +178,16 @@ func (w *Worker) RunTask(ctx context.Context, taskID, description string, contex
 
 	args := w.execArgs(lastMessagePath)
 	cmdResult, runErr := w.runner.Run(runCtx, w.cfg.Executable, args, prompt, w.cfg.Workspace)
-	_ = os.WriteFile(stdoutPath, []byte(cmdResult.Stdout), 0644)
-	_ = os.WriteFile(stderrPath, []byte(cmdResult.Stderr), 0644)
+	const omittedOutput = "Provider process output omitted from public artifacts.\n"
+	_ = os.WriteFile(stdoutPath, []byte(omittedOutput), 0644)
+	_ = os.WriteFile(stderrPath, []byte(omittedOutput), 0644)
 
 	lastMessage := readTextIfExists(lastMessagePath)
 	if strings.TrimSpace(lastMessage) == "" {
 		lastMessage = strings.TrimSpace(cmdResult.Stdout)
 	}
+	lastMessage, _ = sanitizeCodexPublicText(lastMessage)
+	_ = os.WriteFile(lastMessagePath, []byte(lastMessage), 0644)
 
 	result := map[string]any{
 		"provider":        "codex_cli",
@@ -202,11 +213,7 @@ func (w *Worker) RunTask(ctx context.Context, taskID, description string, contex
 
 	if runErr != nil {
 		result["status"] = "failed"
-		if strings.TrimSpace(cmdResult.Stderr) != "" {
-			result["error"] = strings.TrimSpace(cmdResult.Stderr)
-		} else {
-			result["error"] = runErr.Error()
-		}
+		result["error"] = fmt.Sprintf("Codex CLI execution failed (exit %d)", cmdResult.ExitCode)
 		return result, fmt.Errorf("codexworker: exec failed: %w", runErr)
 	}
 	result["status"] = "completed"
@@ -216,15 +223,49 @@ func (w *Worker) RunTask(ctx context.Context, taskID, description string, contex
 	return result, nil
 }
 
-// HandleCrossPrismTask runs a signed cross-Prism task request through Codex.
-func (w *Worker) HandleCrossPrismTask(ctx context.Context, msg crossprism.Message) (*crossprism.Message, error) {
-	if msg.MessageType != crossprism.TypeTaskRequest {
+// sanitizeCodexPublicText removes explicit private reasoning before a final
+// answer is persisted or returned to report consumers. Code spans are retained.
+func sanitizeCodexPublicText(text string) (string, error) {
+	lower := strings.ToLower(text)
+	var out strings.Builder
+	start := 0
+	inFence, inCode := false, false
+	for i := 0; i < len(text); {
+		if strings.HasPrefix(text[i:], "```") {
+			inFence = !inFence
+			i += 3
+			continue
+		}
+		if !inFence && text[i] == '`' {
+			inCode = !inCode
+			i++
+			continue
+		}
+		if !inFence && !inCode && strings.HasPrefix(lower[i:], "<think>") {
+			endRel := strings.Index(lower[i+len("<think>"):], "</think>")
+			if endRel < 0 {
+				return "", fmt.Errorf("unterminated private reasoning")
+			}
+			out.WriteString(text[start:i])
+			i += len("<think>") + endRel + len("</think>")
+			start = i
+			continue
+		}
+		i++
+	}
+	out.WriteString(text[start:])
+	return strings.TrimSpace(out.String()), nil
+}
+
+// HandleCrossPrizmTask runs a signed cross-Prizm task request through Codex.
+func (w *Worker) HandleCrossPrizmTask(ctx context.Context, msg crossprizm.Message) (*crossprizm.Message, error) {
+	if msg.MessageType != crossprizm.TypeTaskRequest {
 		return nil, nil
 	}
 	taskID := "codex-" + safeID(firstNonEmpty(msg.CorrelationID, msg.Nonce, fmt.Sprintf("%d", time.Now().UnixNano())))
-	description := crossprism.RequestText(msg)
+	description := crossprizm.RequestText(msg)
 	contextData := map[string]any{
-		"source":         "cross_prism",
+		"source":         "cross_prizm",
 		"from":           msg.From,
 		"to":             msg.To,
 		"correlation_id": msg.CorrelationID,
@@ -234,13 +275,13 @@ func (w *Worker) HandleCrossPrismTask(ctx context.Context, msg crossprism.Messag
 
 	result, err := w.RunTask(ctx, taskID, description, contextData)
 	if err != nil {
-		return &crossprism.Message{
-			MessageType: crossprism.TypeTaskResult,
+		return &crossprizm.Message{
+			MessageType: crossprizm.TypeTaskResult,
 			Response:    responseFromResult(taskID, result, true),
 		}, nil
 	}
-	return &crossprism.Message{
-		MessageType: crossprism.TypeTaskResult,
+	return &crossprizm.Message{
+		MessageType: crossprizm.TypeTaskResult,
 		Response:    responseFromResult(taskID, result, false),
 	}, nil
 }
@@ -258,7 +299,6 @@ func (w *Worker) execArgs(lastMessagePath string) []string {
 		"exec",
 		"--cd", w.cfg.Workspace,
 		"--sandbox", w.cfg.Sandbox,
-		"--ask-for-approval", w.cfg.ApprovalPolicy,
 		"--output-last-message", lastMessagePath,
 		"--color", "never",
 	}
@@ -298,11 +338,12 @@ func (osRunner) Run(ctx context.Context, executable string, args []string, stdin
 
 func buildPrompt(taskID, description string, contextData map[string]any) string {
 	var b strings.Builder
-	b.WriteString("# Prism Codex Task\n\n")
+	b.WriteString("# Prizm Codex Task\n\n")
 	b.WriteString("Task ID: ")
 	b.WriteString(taskID)
 	b.WriteString("\n\n")
 	b.WriteString(strings.TrimSpace(description))
+	b.WriteString("\n\nThis is a read-only delegated task. Do not edit files, run mutation-capable tools, commit, push, or open a pull request. Report research, analysis, or recommendations only. Mutations must be proposed through Prizm's durable approval workflow.\n")
 	if len(contextData) > 0 {
 		data, _ := json.MarshalIndent(contextData, "", "  ")
 		b.WriteString("\n\n## Context\n\n```json\n")
@@ -429,4 +470,4 @@ func safeID(value string) string {
 
 var safeIDPattern = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
-var _ crossprism.TaskAdapter = (*Worker)(nil)
+var _ crossprizm.TaskAdapter = (*Worker)(nil)

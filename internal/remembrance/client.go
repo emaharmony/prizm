@@ -10,6 +10,7 @@ package remembrance
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -107,6 +108,8 @@ type ContextPackResponse struct {
 	ProjectID        string         `json:"project_id"`
 	OwnerID          string         `json:"owner_id,omitempty"`
 	AgentID          string         `json:"agent_id"`
+	TaskID           string         `json:"task_id,omitempty"`
+	SessionID        string         `json:"session_id,omitempty"`
 	Task             string         `json:"task"`
 	SelectedMemories []string       `json:"selected_memories"`
 	ContextMarkdown  string         `json:"context_markdown"`
@@ -119,6 +122,8 @@ type ContextPackResponse struct {
 type ContextDetail struct {
 	ProjectID   string          `json:"project_id"`
 	AgentID     string          `json:"agent_id"`
+	TaskID      string          `json:"task_id,omitempty"`
+	SessionID   string          `json:"session_id,omitempty"`
 	Task        string          `json:"task"`
 	Memories    []ContextMemory `json:"selected_memories"`
 	TotalMemory int             `json:"total_memories"`
@@ -139,6 +144,8 @@ type BuildContextRequest struct {
 	OwnerID            string `json:"owner_id,omitempty"`
 	AgentID            string `json:"agent_id"`
 	ProjectID          string `json:"project_id"`
+	TaskID             string `json:"task_id,omitempty"`
+	SessionID          string `json:"session_id,omitempty"`
 	Task               string `json:"task"`
 	LocalRecentSummary string `json:"local_recent_summary,omitempty"`
 	ChannelContext     string `json:"channel_context,omitempty"`
@@ -149,6 +156,7 @@ type CaptureRequest struct {
 	OwnerID         string   `json:"owner_id,omitempty"`
 	AgentID         string   `json:"agent_id,omitempty"`
 	SessionID       string   `json:"session_id,omitempty"`
+	TaskID          string   `json:"task_id,omitempty"`
 	MessageIDs      []string `json:"message_ids,omitempty"`
 	Scope           string   `json:"scope"`
 	Category        string   `json:"category"`
@@ -160,6 +168,17 @@ type CaptureRequest struct {
 	Content         string   `json:"content"`
 	SourceType      string   `json:"source_type"`
 	SourceAgent     string   `json:"source_agent,omitempty"`
+	IdempotencyKey  string   `json:"idempotency_key,omitempty"`
+}
+
+// ScopedSearchRequest carries the exact authorization boundary to Recall.
+// It is deliberately separate from the legacy Search signature.
+type ScopedSearchRequest struct {
+	OwnerID   string
+	ProjectID string
+	TaskID    string
+	SessionID string
+	AgentID   string
 }
 
 // ── Client ───────────────────────────────────────────────────────
@@ -203,7 +222,7 @@ func NewClientWithTimeout(baseURL string, timeout time.Duration) *Client {
 // POSTs to /v1/context/build with the agent's task.
 func (c *Client) BuildContext(task, project, agent string, maxTokens int) (*ContextPackResponse, error) {
 	if project == "" {
-		project = "prism"
+		project = "prizm"
 	}
 	return c.BuildContextWithOptions(BuildContextRequest{
 		Task:      task,
@@ -215,7 +234,7 @@ func (c *Client) BuildContext(task, project, agent string, maxTokens int) (*Cont
 
 func (c *Client) BuildContextWithOptions(req BuildContextRequest) (*ContextPackResponse, error) {
 	if req.ProjectID == "" {
-		req.ProjectID = "prism"
+		req.ProjectID = "prizm"
 	}
 	bodyBytes, err := json.Marshal(req)
 	if err != nil {
@@ -266,7 +285,7 @@ func (c *Client) Capture(text, source, category, tier string) (map[string]any, e
 		SourceAgent:     source,
 		Scope:           "project",
 		ImportanceScore: 0.5,
-		ProjectID:       "prism",
+		ProjectID:       "prizm",
 	}
 	if category != "" {
 		req.Category = category
@@ -278,8 +297,14 @@ func (c *Client) Capture(text, source, category, tier string) (map[string]any, e
 }
 
 func (c *Client) CaptureWithMetadata(req CaptureRequest) (map[string]any, error) {
+	return c.CaptureWithMetadataContext(context.Background(), req)
+}
+
+// CaptureWithMetadataContext preserves the legacy API while allowing callers
+// that own a shutdown deadline to cancel the outbound capture request.
+func (c *Client) CaptureWithMetadataContext(ctx context.Context, req CaptureRequest) (map[string]any, error) {
 	if req.ProjectID == "" {
-		req.ProjectID = "prism"
+		req.ProjectID = "prizm"
 	}
 	if req.Category == "" {
 		req.Category = "conversation"
@@ -307,7 +332,7 @@ func (c *Client) CaptureWithMetadata(req CaptureRequest) (map[string]any, error)
 	if err := json.Unmarshal(bodyBytes, &body); err != nil {
 		return nil, fmt.Errorf("failed to encode capture request: %w", err)
 	}
-	return c.doPost(c.BaseURL+"/v1/memory/ingest", body)
+	return c.doPostContext(ctx, c.BaseURL+"/v1/memory/ingest", body)
 }
 
 func truncate(s string, maxLen int) string {
@@ -336,6 +361,32 @@ func (c *Client) Search(query, mode, category, tier string, limit int) (map[stri
 
 	reqURL := fmt.Sprintf("%s/search?%s", c.BaseURL, params.Encode())
 	return c.doGetMap(reqURL)
+}
+
+// SearchScoped asks Recall for results constrained to the exact task scope.
+// Callers must still validate returned metadata because an external service is
+// never an authorization boundary for Prizm.
+func (c *Client) SearchScoped(query, mode string, limit int, scope ScopedSearchRequest) (map[string]any, error) {
+	params := url.Values{}
+	params.Set("q", query)
+	if mode != "" {
+		params.Set("mode", mode)
+	}
+	if limit > 0 {
+		params.Set("limit", strconv.Itoa(limit))
+	}
+	params.Set("project_id", scope.ProjectID)
+	params.Set("task_id", scope.TaskID)
+	if scope.OwnerID != "" {
+		params.Set("owner_id", scope.OwnerID)
+	}
+	if scope.SessionID != "" {
+		params.Set("session_id", scope.SessionID)
+	}
+	if scope.AgentID != "" {
+		params.Set("agent_id", scope.AgentID)
+	}
+	return c.doGetMap(fmt.Sprintf("%s/search?%s", c.BaseURL, params.Encode()))
 }
 
 // EntityGet retrieves an entity by name (compiled truth + timeline).
@@ -395,12 +446,21 @@ func (c *Client) doGetMap(reqURL string) (map[string]any, error) {
 }
 
 func (c *Client) doPost(reqURL string, body map[string]any) (map[string]any, error) {
+	return c.doPostContext(context.Background(), reqURL, body)
+}
+
+func (c *Client) doPostContext(ctx context.Context, reqURL string, body map[string]any) (map[string]any, error) {
 	bodyBytes, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	resp, err := c.HTTPClient.Post(reqURL, "application/json", bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create remembrance request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("remembrance request failed: %w", err)
 	}

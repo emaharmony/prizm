@@ -2,16 +2,20 @@ package codexcli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
-	"github.com/emaharmony/prism/internal/provider"
+	"github.com/emaharmony/prizm/internal/provider"
 )
 
 type fakeRunner struct {
 	result       RunResult
 	err          error
+	results      []RunResult
+	errs         []error
+	calls        int
 	gotArgs      []string
 	gotStdin     string
 	gotCwd       string
@@ -19,6 +23,7 @@ type fakeRunner struct {
 }
 
 func (f *fakeRunner) Run(_ context.Context, _ string, args []string, stdin, cwd string) (RunResult, error) {
+	f.calls++
 	f.gotArgs = args
 	f.gotStdin = stdin
 	f.gotCwd = cwd
@@ -28,6 +33,13 @@ func (f *fakeRunner) Run(_ context.Context, _ string, args []string, stdin, cwd 
 				_ = os.WriteFile(args[i+1], []byte(f.writeLastMsg), 0644)
 			}
 		}
+	}
+	if len(f.results) >= f.calls {
+		var err error
+		if len(f.errs) >= f.calls {
+			err = f.errs[f.calls-1]
+		}
+		return f.results[f.calls-1], err
 	}
 	return f.result, f.err
 }
@@ -102,6 +114,60 @@ func TestGeneratePrefersLastMessageAndModel(t *testing.T) {
 	}
 	if argVal(fr.gotArgs, "--model") != "gpt-5-codex" {
 		t.Errorf("model = %q, want gpt-5-codex", argVal(fr.gotArgs, "--model"))
+	}
+}
+
+func TestGenerateInRunScopeUsesExplicitReadOnlyWorkspace(t *testing.T) {
+	global := t.TempDir()
+	runWorkspace := t.TempDir()
+	fr := &fakeRunner{result: RunResult{Stdout: "scoped"}}
+	p := NewWithRunner(Config{Workspace: global, Sandbox: "workspace-write"}, fr)
+	if _, err := p.GenerateInRunScope(context.Background(), provider.GenerateRequest{Prompt: "bounded"}, provider.RunScope{Workspace: runWorkspace, ReadOnly: true}); err != nil {
+		t.Fatalf("GenerateInRunScope: %v", err)
+	}
+	if got := argVal(fr.gotArgs, "--cd"); got != runWorkspace || fr.gotCwd != runWorkspace {
+		t.Fatalf("workspace arg=%q cwd=%q, want run workspace %q", got, fr.gotCwd, runWorkspace)
+	}
+	if argVal(fr.gotArgs, "--sandbox") != "read-only" {
+		t.Fatalf("scoped sandbox=%q", argVal(fr.gotArgs, "--sandbox"))
+	}
+	if strings.Contains(strings.Join(fr.gotArgs, " "), global) {
+		t.Fatalf("scoped command fell back to global workspace: %v", fr.gotArgs)
+	}
+}
+
+func TestGenerateInRunScopeRejectsMutationOrMissingWorkspace(t *testing.T) {
+	p := NewWithRunner(Config{Workspace: t.TempDir(), Sandbox: "workspace-write"}, &fakeRunner{})
+	if _, err := p.GenerateInRunScope(context.Background(), provider.GenerateRequest{}, provider.RunScope{Workspace: t.TempDir(), ReadOnly: false}); err == nil {
+		t.Fatal("mutation-capable scoped Codex call was accepted")
+	}
+	if _, err := p.GenerateInRunScope(context.Background(), provider.GenerateRequest{}, provider.RunScope{Workspace: "", ReadOnly: true}); err == nil {
+		t.Fatal("missing scoped workspace was accepted")
+	}
+}
+
+func TestGenerateFallsBackWhenCodexDefaultIsTooNew(t *testing.T) {
+	fr := &fakeRunner{
+		results: []RunResult{
+			{Stderr: "The 'gpt-6-astra' model requires a newer version of Codex."},
+			{Stdout: "fallback works"},
+		},
+		errs: []error{errors.New("exit status 1"), nil},
+	}
+	p := NewWithRunner(Config{Workspace: "."}, fr)
+
+	resp, err := p.Generate(context.Background(), provider.GenerateRequest{Prompt: "x"})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if resp.Text != "fallback works" {
+		t.Fatalf("Text = %q, want fallback works", resp.Text)
+	}
+	if fr.calls != 2 {
+		t.Fatalf("calls = %d, want 2", fr.calls)
+	}
+	if argVal(fr.gotArgs, "--model") != CompatibleFallbackModel {
+		t.Fatalf("fallback model = %q, want %q", argVal(fr.gotArgs, "--model"), CompatibleFallbackModel)
 	}
 }
 

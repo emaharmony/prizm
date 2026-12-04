@@ -2,7 +2,7 @@
 //
 // GenerateStream reads SSE events from the OpenAI response and batches tokens
 // into 50ms intervals as per V14a design. Token events go to a separate NATS
-// stream (PRISM_TOKENS) and are NOT written to events.jsonl.
+// stream (PRIZM_TOKENS) and are NOT written to events.jsonl.
 package openai
 
 import (
@@ -14,8 +14,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/emaharmony/prism/internal/provider"
-	"github.com/emaharmony/prism/internal/retry"
+	"github.com/emaharmony/prizm/internal/provider"
+	"github.com/emaharmony/prizm/internal/retry"
 )
 
 // GenerateStream calls the OpenAI chat completion API with streaming enabled.
@@ -49,11 +49,11 @@ func (p *Provider) GenerateStream(ctx context.Context, req provider.GenerateRequ
 
 	if resp.StatusCode == http.StatusTooManyRequests {
 		resp.Body.Close()
-		return nil, retry.NewRetryableError(fmt.Errorf("openai: rate limited (429)"))
+		return nil, retry.NewRetryableErrorAfter(fmt.Errorf("openai: rate limited (429)"), retry.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
 	}
 	if resp.StatusCode == http.StatusServiceUnavailable {
 		resp.Body.Close()
-		return nil, retry.NewRetryableError(fmt.Errorf("openai: service unavailable (503)"))
+		return nil, retry.NewRetryableErrorAfter(fmt.Errorf("openai: service unavailable (503)"), retry.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
 	}
 	if resp.StatusCode == http.StatusBadGateway {
 		resp.Body.Close()

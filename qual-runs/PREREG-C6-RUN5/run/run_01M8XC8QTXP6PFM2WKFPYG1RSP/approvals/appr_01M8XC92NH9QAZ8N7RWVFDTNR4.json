@@ -1,0 +1,35 @@
+{
+  "proposal_id": "prop_01M8XC92NHGM9ASZSRTMZHK8S8",
+  "approval_id": "appr_01M8XC92NH9QAZ8N7RWVFDTNR4",
+  "run_id": "run_01M8XC8QTXP6PFM2WKFPYG1RSP",
+  "correlation_id": "run_01M8XC8QTXP6PFM2WKFPYG1RSP:developer:1",
+  "status": "approved",
+  "requested_by": "developer",
+  "project": "multiagent",
+  "mutation_type": "apply_patch",
+  "target_path": "1 files",
+  "content": "diff --git a/slug.go b/slug.go\n--- a/slug.go\n+++ b/slug.go\n@@ -12,7 +12,10 @@\n \t\tif unicode.IsLetter(r) || unicode.IsDigit(r) {\n \t\t\tb.WriteRune(unicode.ToLower(r))\n \t\t} else {\n-\t\t\tb.WriteRune('-')\n+\t\t\ts := b.String()\n+\t\t\tif len(s) \u003e 0 \u0026\u0026 s[len(s)-1] != '-' {\n+\t\t\t\tb.WriteRune('-')\n+\t\t}\n \t\t}\n \t}\n \treturn strings.Trim(b.String(), \"-\")\n",
+  "preview": "Atomic patch changing 1 files at f3b851f9df07f37cb70a72c9dea1eab7f55eb186",
+  "tool_name": "apply_patch_proposal",
+  "input": {
+    "base_sha": "f3b851f9df07f37cb70a72c9dea1eab7f55eb186",
+    "patch": "diff --git a/slug.go b/slug.go\n--- a/slug.go\n+++ b/slug.go\n@@ -12,7 +12,10 @@\n \t\tif unicode.IsLetter(r) || unicode.IsDigit(r) {\n \t\t\tb.WriteRune(unicode.ToLower(r))\n \t\t} else {\n-\t\t\tb.WriteRune('-')\n+\t\t\ts := b.String()\n+\t\t\tif len(s) \u003e 0 \u0026\u0026 s[len(s)-1] != '-' {\n+\t\t\t\tb.WriteRune('-')\n+\t\t}\n \t\t}\n \t}\n \treturn strings.Trim(b.String(), \"-\")\n"
+  },
+  "patch_plan": {
+    "base_sha": "f3b851f9df07f37cb70a72c9dea1eab7f55eb186",
+    "base_tree": "e8a7792ebedcb51a95d49a09984fe9a7448bee84",
+    "planning_tree": "e8a7792ebedcb51a95d49a09984fe9a7448bee84",
+    "expected_tree": "543b94bbaec7aed07dfe581b08754b5bd08158ac",
+    "patch_sha256": "54ad641e44ea554d36a35c91f40287d539e8b2f3433f30c2e0544cf0b7ebec2f",
+    "paths": [
+      "slug.go"
+    ]
+  },
+  "created_at": "2026-12-03T07:18:08.817567Z",
+  "approved_by": "lumi",
+  "approved_at": "2026-12-03T07:18:18.261042Z",
+  "policy": {
+    "decision": "requires_approval",
+    "reason": "apply_patch_proposal requires explicit approval to apply the atomic patch"
+  }
+}

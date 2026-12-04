@@ -21,8 +21,11 @@ type ToolScope interface {
 // research tools, cross-agent messaging, planning tools) — the policy engine
 // still gates anything genuinely dangerous.
 var roleGatedTools = map[string]string{
+	"sandbox_exec":              "code",
+	"sandbox_propose_artifact":  "code",
 	"write_file":                "code",
 	"write_file_proposal":       "code",
+	"apply_patch_proposal":      "code",
 	"write_file_direct":         "code",
 	"create_directory":          "code",
 	"create_directory_proposal": "code",
@@ -41,6 +44,19 @@ type CapabilityToolScope struct{}
 func DefaultToolScope() ToolScope { return CapabilityToolScope{} }
 
 func (CapabilityToolScope) Allowed(runtime AgentRuntime, tool string) bool {
+	if runtime.EnforceAllowedTools {
+		allowed := false
+		for _, candidate := range runtime.AllowedTools {
+			if candidate == tool {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return false
+		}
+	}
+
 	required := requiredCapability(tool)
 	if required == "" {
 		return true

@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="Prism operational overview">
-<title>Overview · Prism</title>
+<meta name="description" content="Prizm operational overview">
+<title>Overview · Prizm</title>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -13,7 +13,7 @@
   <header class="page-header">
     <div>
       <p class="eyebrow">Operational control plane</p>
-      <h1 class="page-title">Prism overview</h1>
+      <h1 class="page-title">Prizm overview</h1>
       <p class="page-sub">Monitor what is running, identify blocked work, and move safely into the relevant operational view.</p>
     </div>
     <button class="btn secondary" id="refresh" type="button">Refresh data</button>
@@ -21,7 +21,7 @@
 
   <div id="connection" class="banner" role="alert"></div>
   <section aria-labelledby="summary-heading">
-    <div class="section-heading"><div><h2 id="summary-heading" class="section-title">Operational summary</h2><p class="section-copy">Current state from Prism’s live service.</p></div><span id="last-updated" class="meta" aria-live="polite"></span></div>
+    <div class="section-heading"><div><h2 id="summary-heading" class="section-title">Operational summary</h2><p class="section-copy">Current state from Prizm’s live service.</p></div><span id="last-updated" class="meta" aria-live="polite"></span></div>
     <div class="metric-grid" id="metrics" aria-busy="true">
       <div class="metric"><span class="metric-label">Service</span><div class="skeleton"></div></div>
       <div class="metric"><span class="metric-label">Active work</span><div class="skeleton"></div></div>
@@ -34,17 +34,22 @@
     <div class="section-heading"><div><h2 id="attention-heading" class="section-title">Immediate attention</h2><p class="section-copy">Items that may need a human decision or follow-up.</p></div></div>
     <div class="attention-grid">
       <div class="card"><div id="attention" class="attention-list" aria-live="polite"></div></div>
-      <aside class="card" aria-labelledby="model-heading"><h2 id="model-heading">How Prism progresses work</h2><p class="card-hint">Every task moves through the same governed lifecycle.</p><ol class="lifecycle"><li>Route</li><li>Policy check</li><li>Approval when required</li><li>Agent or tool execution</li><li>Validation and persistence</li></ol><a class="btn secondary small" href="/workflow-editor.html">Inspect workflow</a></aside>
+      <aside class="card" aria-labelledby="model-heading"><h2 id="model-heading">How Prizm progresses work</h2><p class="card-hint">Every task moves through the same governed lifecycle.</p><ol class="lifecycle"><li>Route</li><li>Policy check</li><li>Approval when required</li><li>Agent or tool execution</li><li>Validation and persistence</li></ol><a class="btn secondary small" href="/workflow-editor.html">Inspect workflow</a></aside>
     </div>
   </section>
 
   <section class="section" aria-labelledby="tasks-heading">
-    <div class="section-heading"><div><h2 id="tasks-heading" class="section-title">Work queue</h2><p class="section-copy">Tasks are the live operational record available from Prism’s task store.</p></div><span id="task-count" class="meta"></span></div>
+    <div class="section-heading"><div><h2 id="tasks-heading" class="section-title">Work queue</h2><p class="section-copy">Tasks are the live operational record available from Prizm’s task store.</p></div><span id="task-count" class="meta"></span></div>
     <div class="toolbar" aria-label="Task filters">
       <div class="field"><label for="task-search">Search tasks</label><input id="task-search" type="search" placeholder="Task, agent, or ID"></div>
       <div class="field"><label for="status-filter">Status</label><select id="status-filter"><option value="">All statuses</option><option value="created">Created</option><option value="assigned">Assigned</option><option value="in_progress">In progress</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select></div>
     </div>
     <div id="tasks" class="loading-state" aria-live="polite">Loading work queue…</div>
+  </section>
+
+  <section class="section" aria-labelledby="durable-runs-heading">
+    <div class="section-heading"><div><h2 id="durable-runs-heading" class="section-title">Durable workflow runs</h2><p class="section-copy">Accepted work, scheduled retries, and saved terminal reports.</p></div><div><span id="durable-run-count" class="meta" aria-live="polite"></span> <a href="/multiagent-runs.html">View all</a></div></div>
+    <div id="durable-runs" class="loading-state" aria-live="polite" aria-busy="true">Loading workflow runs…</div>
   </section>
 
   <section class="section split-grid" aria-label="Recent activity and agents">
@@ -53,10 +58,12 @@
   </section>
 </main>
 <script src="/app.js"></script>
+<script src="/multiagent-live.js"></script>
 <script>
+  const live = window.PrizmMultiAgentLive;
 (() => {
-  const ui = window.PrismUI;
-  const state = { tasks: [], agents: [], approvals: [], status: null };
+  const ui = window.PrizmUI;
+  const state = { tasks: [], agents: [], approvals: [], status: null, durableRuns: [] };
   const $ = selector => document.querySelector(selector);
   const activeStatuses = new Set(['created', 'assigned', 'in_progress']);
   const failedStatuses = new Set(['failed', 'cancelled']);
@@ -101,7 +108,7 @@
     const target = $('#tasks');
     const tasks = filteredTasks().sort((a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0));
     $('#task-count').textContent = `${tasks.length} shown`;
-    if (!tasks.length) { target.innerHTML = `<div class="empty-state"><strong>No matching tasks</strong>Try changing the filters, or wait for Prism to receive work.</div>`; return; }
+    if (!tasks.length) { target.innerHTML = `<div class="empty-state"><strong>No matching tasks</strong>Try changing the filters, or wait for Prizm to receive work.</div>`; return; }
     target.innerHTML = `<div class="table-wrap"><table class="data-table"><thead><tr><th>Task</th><th>Status</th><th>Assigned agent</th><th>Priority</th><th>Updated</th></tr></thead><tbody>${tasks.map(t => `<tr><td data-label="Task"><div class="task-title">${ui.escape(t.description || t.id)}</div><div class="meta mono">${ui.escape(t.id || '—')} · ${ui.escape(t.type || 'task')}</div></td><td data-label="Status">${ui.badge(t.status)}</td><td data-label="Assigned agent">${ui.escape(t.delegated_to || 'Unassigned')}</td><td data-label="Priority">${ui.escape(t.priority || 'normal')}</td><td data-label="Updated"><span title="${ui.escape(ui.formatTime(t.updated_at || t.created_at))}">${ui.escape(ui.relativeTime(t.updated_at || t.created_at))}</span></td></tr>`).join('')}</tbody></table></div>`;
   }
   function renderActivity() {
@@ -112,6 +119,43 @@
   function renderAgents() {
     const target = $('#agents');
     target.innerHTML = state.agents.length ? state.agents.slice(0, 6).map(a => `<article class="agent-row"><div><strong>${ui.escape(a.name || a.id || a.ID || 'Unnamed agent')}</strong><p>${ui.escape(a.role || a.Role || 'agent')} · ${ui.escape(a.provider || a.Provider || 'provider')} · ${ui.escape(a.model || a.Model || 'default model')}</p></div></article>`).join('') : `<div class="empty-state"><strong>No agent details available</strong>The service has not reported a configured roster.</div>`;
+  }
+  function renderDurableRuns() {
+    const target = $('#durable-runs');
+    target.removeAttribute('aria-busy');
+    const runs = [...state.durableRuns].sort((a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0)).slice(0, 6);
+    $('#durable-run-count').textContent = `${state.durableRuns.length} run${state.durableRuns.length === 1 ? '' : 's'}`;
+    if (!runs.length) {
+      target.className = 'empty-state';
+      target.innerHTML = `<strong>No durable workflow runs yet</strong>Accepted workflow tasks will appear here automatically.`;
+      return;
+    }
+    target.className = '';
+    target.innerHTML = `<div class="table-wrap"><table class="data-table"><thead><tr><th>Workflow</th><th>Status</th><th>Retry / result</th><th>Updated</th></tr></thead><tbody>${runs.map(run => {
+      const status = live.displayRunStatus(run.status, run.retry_at, run.waiting_kind);
+      const retry = status === 'waiting_retry' && run.retry_at ? `<div>Retry at ${ui.escape(ui.formatTime(run.retry_at))} · ${Number(run.retries_remaining || 0)} remaining</div>` : '';
+      const failure = run.last_failure ? `<div class="meta">Last failure: ${ui.escape(run.last_failure)}</div>` : '';
+      const blocked = run.status === 'paused' && run.last_failure ? `<div>Automatic retry blocked</div>` : '';
+      const result = run.report_ref ? `<a href="/api/v1/multiagent/runs/${encodeURIComponent(run.run_id)}/report" target="_blank" rel="noopener">Open ${ui.escape(status)} report</a>` : `${retry}${blocked}${failure}`;
+      return `<tr><td data-label="Workflow"><a href="/multiagent-run.html?run=${encodeURIComponent(run.run_id)}">${ui.escape(run.workflow_id || run.run_id)}</a><div class="meta mono">${ui.escape(run.run_id)}</div></td><td data-label="Status">${ui.badge(status)}</td><td data-label="Retry / result">${result || '—'}</td><td data-label="Updated"><span title="${ui.escape(ui.formatTime(run.updated_at || run.created_at))}">${ui.escape(ui.relativeTime(run.updated_at || run.created_at))}</span></td></tr>`;
+    }).join('')}</tbody></table></div>`;
+  }
+  let durableRunsLoading = false;
+  async function loadDurableRuns() {
+    if (durableRunsLoading) return;
+    durableRunsLoading = true;
+    try {
+      const runs = await ui.request('/multiagent/runs');
+      state.durableRuns = Array.isArray(runs) ? runs : [];
+      renderDurableRuns();
+    } catch (error) {
+      const target = $('#durable-runs');
+      target.removeAttribute('aria-busy');
+      target.className = 'empty-state';
+      target.textContent = `Workflow run status is unavailable: ${error.message}`;
+    } finally {
+      durableRunsLoading = false;
+    }
   }
   async function load() {
     $('#metrics').setAttribute('aria-busy', 'true');
@@ -125,12 +169,14 @@
     state.agents = agents.status === 'fulfilled' && Array.isArray(agents.value) ? agents.value : [];
     failures.length ? showBanner(`Some live data could not be loaded. Existing data may be incomplete. ${failures[0].reason.message}`) : clearBanner();
     renderMetrics(); renderAttention(); renderTasks(); renderActivity(); renderAgents();
+    loadDurableRuns();
     $('#last-updated').textContent = `Updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
   }
   $('#refresh').addEventListener('click', load);
   $('#task-search').addEventListener('input', renderTasks);
   $('#status-filter').addEventListener('change', renderTasks);
   load();
+  window.setInterval(loadDurableRuns, 5000);
 })();
 </script>
 </body>

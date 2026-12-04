@@ -16,8 +16,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/emaharmony/prism/internal/provider"
-	"github.com/emaharmony/prism/internal/retry"
+	"github.com/emaharmony/prizm/internal/provider"
+	"github.com/emaharmony/prizm/internal/retry"
 )
 
 const (
@@ -29,6 +29,11 @@ const (
 
 	// Name is the provider identifier.
 	Name = "anthropic"
+
+	// protocolDefaultMaxTokens is an API-required generation allowance used only
+	// when a caller requests an uncapped response. It is a provider protocol
+	// ceiling, not a Prizm run or workflow token budget.
+	protocolDefaultMaxTokens = 64_000
 )
 
 // Provider calls Anthropic's Messages API using raw HTTP.
@@ -74,9 +79,23 @@ type messagesRequest struct {
 	Model       string             `json:"model"`
 	MaxTokens   int                `json:"max_tokens"`
 	Messages    []anthropicMessage `json:"messages"`
-	System      string             `json:"system,omitempty"`
+	System      []systemBlock      `json:"system,omitempty"`
 	Temperature float64            `json:"temperature,omitempty"`
 	Stream      bool               `json:"stream,omitempty"`
+}
+
+// systemBlock enables Anthropic prompt caching. The system prompt is sent as
+// an array of blocks with cache_control markers so the static prefix (identity,
+// context, directives) is cached and only dynamic content is re-sent.
+type systemBlock struct {
+	Type         string        `json:"type"` // "text"
+	Text         string        `json:"text"`
+	CacheControl *cacheControl `json:"cache_control,omitempty"`
+}
+
+// cacheControl tells Anthropic to cache this block.
+type cacheControl struct {
+	Type string `json:"type"` // "ephemeral"
 }
 
 type anthropicMessage struct {
@@ -109,12 +128,29 @@ type anthropicUsage struct {
 // Generate calls the Anthropic Messages API synchronously.
 func (p *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (provider.GenerateResponse, error) {
 	start := time.Now()
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = protocolDefaultMaxTokens
+	}
 
 	anthReq := messagesRequest{
 		Model:       req.Model,
-		MaxTokens:   req.MaxTokens,
+		MaxTokens:   maxTokens,
 		Messages:    []anthropicMessage{{Role: "user", Content: req.Prompt}},
 		Temperature: req.Temperature,
+	}
+
+	// V76: Use system blocks with cache_control for prompt caching.
+	// The system prompt is split into a cached block (static identity/context/directives)
+	// so Anthropic caches it across turns. This saves ~90% of input tokens on long loops.
+	if req.System != "" {
+		anthReq.System = []systemBlock{
+			{
+				Type:         "text",
+				Text:         req.System,
+				CacheControl: &cacheControl{Type: "ephemeral"},
+			},
+		}
 	}
 
 	body, err := json.Marshal(anthReq)
@@ -137,10 +173,10 @@ func (p *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return provider.GenerateResponse{}, retry.NewRetryableError(fmt.Errorf("anthropic: rate limited (429)"))
+		return provider.GenerateResponse{}, retry.NewRetryableErrorAfter(fmt.Errorf("anthropic: rate limited (429)"), retry.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
 	}
 	if resp.StatusCode == http.StatusServiceUnavailable {
-		return provider.GenerateResponse{}, retry.NewRetryableError(fmt.Errorf("anthropic: service unavailable (503)"))
+		return provider.GenerateResponse{}, retry.NewRetryableErrorAfter(fmt.Errorf("anthropic: service unavailable (503)"), retry.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
 	}
 	if resp.StatusCode == http.StatusBadGateway {
 		return provider.GenerateResponse{}, retry.NewRetryableError(fmt.Errorf("anthropic: bad gateway (502)"))

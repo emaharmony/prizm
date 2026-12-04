@@ -1,4 +1,5 @@
-// Package ollama provides an LLM provider for local Ollama instances.
+// Package ollama provides LLM providers for local Ollama instances and the
+// opt-in direct Ollama Cloud API.
 //
 // OllamaProvider calls Ollama's native /api/generate endpoint using raw HTTP.
 // No SDK dependency — just net/http and encoding/json.
@@ -8,6 +9,7 @@
 package ollama
 
 import (
+	"os"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/emaharmony/prism/internal/provider"
+	"github.com/emaharmony/prizm/internal/provider"
 )
 
 // Name is the provider name reported in responses.
@@ -62,7 +64,7 @@ type generateRequest struct {
 	Model   string          `json:"model"`
 	Prompt  string          `json:"prompt"`
 	Stream  bool            `json:"stream"`
-	Think   *bool           `json:"think,omitempty"`
+	Think   any             `json:"think,omitempty"`
 	Options generateOptions `json:"options,omitempty"`
 }
 
@@ -73,6 +75,7 @@ type generateOptions struct {
 
 type generateResponse struct {
 	Response        string `json:"response"`
+	Thinking        string `json:"thinking,omitempty"` // provider-confirmed reasoning observable
 	Model           string `json:"model"`
 	PromptEvalCount int    `json:"prompt_eval_count"`
 	EvalCount       int    `json:"eval_count"`
@@ -91,11 +94,24 @@ func (o *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (
 		Model:  req.Model,
 		Prompt: req.Prompt,
 		Stream: false,
-		Think:  boolPtr(false), // disable thinking for simple generate calls
 		Options: generateOptions{
 			Temperature: req.Temperature,
 			NumPredict:  req.MaxTokens,
 		},
+	}
+	// Reasoning effort (R9): when a caller names a thinking level, send it as
+	// the `think` value. GLM-5.3-family models accept low|high|max (their Ollama
+	// contract errors on other values — surfaced here as a request failure);
+	// string think values are accepted by the /api/generate endpoint for all
+	// reasoning-hybrid models (verified 2026-11-29: glm-5.3-flash, kimi-k2.6).
+	// Without an effort, thinking stays disabled exactly as before this change.
+	if effort := strings.TrimSpace(req.ReasoningEffort); effort != "" {
+		if strings.ContainsAny(effort, "{}[]\" ") || strings.Contains(effort, "=") {
+			return provider.GenerateResponse{}, fmt.Errorf("ollama: reasoning effort %q is not a valid level name", effort)
+		}
+		body.Think = effort
+	} else {
+		body.Think = boolPtr(false) // disable thinking for simple generate calls
 	}
 
 	bodyBytes, err := json.Marshal(body)
@@ -120,8 +136,23 @@ func (o *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (
 		return provider.GenerateResponse{}, fmt.Errorf("ollama: read response: %w", err)
 	}
 
+	if wireLog := os.Getenv("PRIZM_OLLAMA_WIRE_LOG"); wireLog != "" {
+		// Qualification instrumentation: tees raw request/response bodies so that
+		// schema-flake diagnosis runs on captured bytes instead of reconstructions.
+		if f, ferr := os.OpenFile(wireLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); ferr == nil {
+			fmt.Fprintf(f, "=== REQUEST %s ===\n%s\n=== RESPONSE ===\n%s\n", time.Now().UTC().Format(time.RFC3339), bodyBytes, respBody)
+			f.Close()
+		}
+	}
+
 	if resp.StatusCode != http.StatusOK {
-		return provider.GenerateResponse{}, fmt.Errorf("ollama: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		bodyStr := strings.TrimSpace(string(respBody))
+		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		failure := &provider.HTTPFailure{StatusCode: resp.StatusCode, RetryAfterWait: retryAfter}
+		if resp.StatusCode == http.StatusTooManyRequests && isQuotaExhausted(bodyStr) {
+			return provider.GenerateResponse{}, fmt.Errorf("ollama: %w: %w", failure, provider.ErrQuotaExhausted)
+		}
+		return provider.GenerateResponse{}, failure
 	}
 
 	var oResp generateResponse
@@ -130,7 +161,12 @@ func (o *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (
 	}
 
 	if oResp.Error != "" {
-		return provider.GenerateResponse{}, fmt.Errorf("ollama: %s", oResp.Error)
+		return provider.GenerateResponse{}, fmt.Errorf("ollama: model request failed")
+	}
+
+	publicText, err := sanitizeGenerateText(oResp.Response)
+	if err != nil {
+		return provider.GenerateResponse{}, fmt.Errorf("ollama: no public answer: %w", err)
 	}
 
 	latency := time.Since(start).Milliseconds()
@@ -144,19 +180,71 @@ func (o *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (
 		outputTokens = len(oResp.Response) / 4
 	}
 
+	effortObserved := "thinking-absent"
+	if len(oResp.Thinking) > 0 {
+		effortObserved = "thinking-present"
+	}
+	var effortRequested string
+	if t, ok := body.Think.(string); ok {
+		effortRequested = t
+	}
 	return provider.GenerateResponse{
-		Text:         oResp.Response,
-		Model:        oResp.Model,
-		Provider:     Name,
-		LatencyMS:    latency,
-		PromptTokens: promptTokens,
-		OutputTokens: outputTokens,
+		Text:            publicText,
+		Model:           oResp.Model,
+		Provider:        Name,
+		LatencyMS:       latency,
+		PromptTokens:    promptTokens,
+		OutputTokens:    outputTokens,
+		ThinkingChars:   len(oResp.Thinking),
+		EffortRequested: effortRequested,
+		EffortObserved:  effortObserved,
 		Raw: map[string]any{
 			"prompt_eval_count": oResp.PromptEvalCount,
 			"eval_count":        oResp.EvalCount,
 			"total_duration_ns": oResp.TotalDuration,
 		},
 	}, nil
+}
+
+// sanitizeGenerateText removes explicit private-reasoning containers from the
+// public completion channel. Markdown code spans are preserved so examples and
+// generated source containing literal tags are not rewritten.
+func sanitizeGenerateText(text string) (string, error) {
+	trimmed := strings.TrimLeft(text, " \t\r\n")
+	lowerTrimmed := strings.ToLower(trimmed)
+	if strings.HasPrefix(lowerTrimmed, "<think>") && !strings.Contains(lowerTrimmed, "</think>") {
+		return "", fmt.Errorf("unterminated <think> block")
+	}
+
+	lower := strings.ToLower(text)
+	var out strings.Builder
+	start := 0
+	inFence, inCode := false, false
+	for i := 0; i < len(text); {
+		if strings.HasPrefix(text[i:], "```") {
+			inFence = !inFence
+			i += 3
+			continue
+		}
+		if !inFence && text[i] == '`' {
+			inCode = !inCode
+			i++
+			continue
+		}
+		if !inFence && !inCode && strings.HasPrefix(lower[i:], "<think>") {
+			endRel := strings.Index(lower[i+len("<think>"):], "</think>")
+			if endRel < 0 {
+				return "", fmt.Errorf("unterminated <think> block")
+			}
+			out.WriteString(text[start:i])
+			i += len("<think>") + endRel + len("</think>")
+			start = i
+			continue
+		}
+		i++
+	}
+	out.WriteString(text[start:])
+	return strings.TrimSpace(out.String()), nil
 }
 
 // ChatGenerate delegates to the embedded ChatProvider.

@@ -1,12 +1,12 @@
-// Package event provides Prism's event store and event types.
+// Package event provides Prizm's event store and event types.
 //
 // V14d adds the EventStore interface with a SQLite implementation. Events are
-// the source of truth in Prism — they need ACID guarantees that flat files
+// the source of truth in Prizm — they need ACID guarantees that flat files
 // can't provide. SQLite WAL mode gives us concurrent reads with serialized
-// writes, which is the correct tradeoff for Prism's workload.
+// writes, which is the correct tradeoff for Prizm's workload.
 //
 // JSONL remains the interchange format. SQLite is the primary store, but
-// `prism db export <run_id>` dumps SQLite to JSONL for human readability
+// `prizm db export <run_id>` dumps SQLite to JSONL for human readability
 // and debugging.
 package event
 
@@ -14,9 +14,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // SQLite driver
@@ -101,6 +103,37 @@ func NewSQLiteEventStore(dbPath string) (*SQLiteEventStore, error) {
 	return &SQLiteEventStore{db: db}, nil
 }
 
+// OpenExistingSQLiteEventStoreReadOnly opens an existing event store without
+// creating schema, directories, or journal state. It is intended for status
+// and history reads when the owning workflow is disabled.
+func OpenExistingSQLiteEventStoreReadOnly(dbPath string) (*SQLiteEventStore, error) {
+	if strings.TrimSpace(dbPath) == "" {
+		return nil, errors.New("event store: database path is required")
+	}
+	info, err := os.Stat(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("event store: existing database is not a regular file")
+	}
+	db, err := sql.Open("sqlite", dbPath+"?mode=ro&_pragma=query_only(1)")
+	if err != nil {
+		return nil, fmt.Errorf("event store: open read-only: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("event store: read-only database is unavailable: %w", err)
+	}
+	var found int
+	if err := db.QueryRow(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'`).Scan(&found); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("event store: read-only schema is unavailable: %w", err)
+	}
+	return &SQLiteEventStore{db: db}, nil
+}
+
 // Store persists an event atomically.
 func (s *SQLiteEventStore) Store(ctx context.Context, event Event) error {
 	payload, err := json.Marshal(event.Payload)
@@ -110,7 +143,8 @@ func (s *SQLiteEventStore) Store(ctx context.Context, event Event) error {
 
 	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO events (id, run_id, type, timestamp, correlation_id, parent_id, payload)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO NOTHING`,
 		event.ID, event.Metadata.RunID, event.Type, event.Timestamp,
 		event.CorrelationID, event.ParentID, string(payload),
 	)
@@ -131,7 +165,8 @@ func (s *SQLiteEventStore) StoreBatch(ctx context.Context, events []Event) error
 
 	stmt, err := tx.PrepareContext(ctx,
 		`INSERT INTO events (id, run_id, type, timestamp, correlation_id, parent_id, payload)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO NOTHING`)
 	if err != nil {
 		return fmt.Errorf("event store: prepare: %w", err)
 	}
@@ -161,6 +196,99 @@ func (s *SQLiteEventStore) StoreBatch(ctx context.Context, events []Event) error
 
 // Query retrieves events matching the filter.
 func (s *SQLiteEventStore) Query(ctx context.Context, filter EventFilter) ([]Event, error) {
+	return s.query(ctx, filter, "id ASC")
+}
+
+// QueryInInsertionOrder returns matching events in the order SQLite accepted
+// them. It is for consumers that reconstruct a domain state machine from
+// event facts whose stable IDs are not chronological (for example, terminal
+// deduplication IDs). It must not be used with AfterID as a cursor because
+// that cursor is defined by Query's ID ordering.
+func (s *SQLiteEventStore) QueryInInsertionOrder(ctx context.Context, filter EventFilter) ([]Event, error) {
+	if filter.AfterID != "" {
+		return nil, fmt.Errorf("event store: insertion-order query does not support AfterID")
+	}
+	return s.query(ctx, filter, "rowid ASC")
+}
+
+// QueryInInsertionOrderPage returns one bounded page of matching events in the
+// order SQLite accepted them. The cursor is SQLite's durable rowid, deliberately
+// separate from EventFilter.AfterID, which remains an ID-ordered public-query
+// cursor. Replay consumers use this method when event IDs are deterministic and
+// therefore not necessarily chronological.
+func (s *SQLiteEventStore) QueryInInsertionOrderPage(ctx context.Context, filter EventFilter, afterRowID int64) ([]Event, int64, error) {
+	if filter.AfterID != "" {
+		return nil, 0, fmt.Errorf("event store: insertion-order page does not support AfterID")
+	}
+	query := "SELECT rowid, id, run_id, type, timestamp, correlation_id, parent_id, payload FROM events WHERE rowid > ?"
+	args := []any{afterRowID}
+
+	if filter.RunID != "" {
+		query += " AND run_id = ?"
+		args = append(args, filter.RunID)
+	}
+	if filter.Type != "" {
+		query += " AND type LIKE ?"
+		args = append(args, filter.Type+"%")
+	}
+	if filter.StartTime != nil {
+		query += " AND timestamp >= ?"
+		args = append(args, filter.StartTime.Format(time.RFC3339Nano))
+	}
+	if filter.EndTime != nil {
+		query += " AND timestamp <= ?"
+		args = append(args, filter.EndTime.Format(time.RFC3339Nano))
+	}
+
+	query += " ORDER BY rowid ASC"
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 10000 {
+		limit = 10000
+	}
+	query += " LIMIT ?"
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("event store: insertion-order page query: %w", err)
+	}
+	defer rows.Close()
+
+	var events []Event
+	var nextRowID int64
+	for rows.Next() {
+		var rowID int64
+		var event Event
+		var timestamp, payloadStr string
+		var correlationID, parentID sql.NullString
+		var runID string
+
+		if err := rows.Scan(&rowID, &event.ID, &runID, &event.Type, &timestamp,
+			&correlationID, &parentID, &payloadStr); err != nil {
+			return nil, 0, fmt.Errorf("event store: insertion-order page scan: %w", err)
+		}
+
+		event.Timestamp = timestamp
+		event.CorrelationID = correlationID.String
+		event.ParentID = parentID.String
+		event.Metadata.RunID = runID
+		if err := json.Unmarshal([]byte(payloadStr), &event.Payload); err != nil {
+			event.Payload = map[string]any{"raw": payloadStr}
+		}
+		events = append(events, event)
+		nextRowID = rowID
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("event store: insertion-order page rows: %w", err)
+	}
+
+	return events, nextRowID, nil
+}
+
+func (s *SQLiteEventStore) query(ctx context.Context, filter EventFilter, orderBy string) ([]Event, error) {
 	query := "SELECT id, run_id, type, timestamp, correlation_id, parent_id, payload FROM events WHERE 1=1"
 	args := []any{}
 
@@ -185,7 +313,11 @@ func (s *SQLiteEventStore) Query(ctx context.Context, filter EventFilter) ([]Eve
 		args = append(args, filter.EndTime.Format(time.RFC3339Nano))
 	}
 
-	query += " ORDER BY timestamp ASC"
+	// Query uses the ID cursor: event.Event.ID is a ULID (lexicographically
+	// sortable and unique), so it remains the correct pagination order. The
+	// only other caller supplies rowid ASC through QueryInInsertionOrder for a
+	// causal state-machine reconstruction, not a cursor.
+	query += " ORDER BY " + orderBy
 
 	limit := filter.Limit
 	if limit <= 0 {

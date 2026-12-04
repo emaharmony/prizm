@@ -1,5 +1,5 @@
 // Package tool provides the tool registry, policy engine, and built-in tools
-// for Prism V3's controlled tool execution system.
+// for Prizm V3's controlled tool execution system.
 //
 // Tools are the only way an agent can affect the outside world. Every tool
 // call goes through a deterministic policy check before execution, and every
@@ -8,7 +8,7 @@ package tool
 
 import "context"
 
-// Tool is the interface that every Prism tool must implement.
+// Tool is the interface that every Prizm tool must implement.
 // Built-in tools (echo, list_dir, read_file, write_file_dry_run) implement
 // this, and future custom tools will too.
 type Tool interface {
@@ -37,10 +37,25 @@ type ParamSpec struct {
 
 // ToolResult is the universal result type returned by every tool execution.
 type ToolResult struct {
-	Success bool           `json:"success"`
-	Output  map[string]any `json:"output"`
-	Error   string         `json:"error,omitempty"`
+	Success       bool                  `json:"success"`
+	Output        map[string]any        `json:"output"`
+	Error         string                `json:"error,omitempty"`
+	FailureEffect FailureEffectBoundary `json:"-"`
 }
+
+// FailureEffectBoundary describes the side-effect certainty of a failed
+// governed tool operation. It is internal execution metadata and is never
+// returned to a model or external caller.
+type FailureEffectBoundary string
+
+const (
+	// FailureEffectUnknown is the safe default: an error may have happened
+	// after an externally visible effect began.
+	FailureEffectUnknown FailureEffectBoundary = "unknown"
+	// FailureEffectNoEffects proves validation failed before any persisted or
+	// external effect was attempted.
+	FailureEffectNoEffects FailureEffectBoundary = "no_effects"
+)
 
 // PolicyDecision represents the outcome of a policy evaluation for a tool call.
 type PolicyDecision string

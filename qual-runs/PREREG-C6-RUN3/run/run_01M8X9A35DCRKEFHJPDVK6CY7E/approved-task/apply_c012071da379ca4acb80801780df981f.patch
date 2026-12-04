@@ -1,0 +1,15 @@
+diff --git a/slug.go b/slug.go
+--- a/slug.go
++++ b/slug.go
+@@ -12,7 +12,10 @@
+ 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+ 			b.WriteRune(unicode.ToLower(r))
+ 		} else {
+-			b.WriteRune('-')
++			s := b.String()
++			if len(s) > 0 && s[len(s)-1] != '-' {
++				b.WriteRune('-')
++			}
+ 		}
+ 	}
+ 	return strings.Trim(b.String(), "-")

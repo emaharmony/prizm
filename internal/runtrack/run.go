@@ -22,8 +22,9 @@ import (
 // DefaultTimeout is the maximum duration for a single LLM call.
 const DefaultTimeout = 20 * time.Minute
 
-// DefaultRunResponseTokens is the default response token cap for a single tracked LLM call.
-const DefaultRunResponseTokens = 4096
+// DefaultRunResponseTokens leaves response length to the provider unless a
+// caller explicitly supplies a positive cap.
+const DefaultRunResponseTokens = 0
 
 // DefaultMaxTokens is kept as a compatibility alias for older callers.
 const DefaultMaxTokens = DefaultRunResponseTokens
@@ -60,7 +61,7 @@ func (e *EventLogger) Log(eventType, runID, agentID string, metadata map[string]
 		entry[k] = v
 	}
 	// Simple structured log — V21 will publish to NATS with the same event types.
-	// These map 1:1 to NATS subjects: run.started → prism.run.started, etc.
+	// These map 1:1 to NATS subjects: run.started → prizm.run.started, etc.
 	log.Printf("[RUN] event=%s run=%s agent=%s", eventType, runID, agentID)
 }
 

@@ -1,12 +1,12 @@
-﻿# Prism YAML Reference
+# Prizm YAML Reference
 
-Field-by-field reference for the YAML files Prism reads. Use it as a manual: find
+Field-by-field reference for the YAML files Prizm reads. Use it as a manual: find
 your file type in the index, copy the example, and edit fields with confidence.
 
 ## Overview
 
-Prism uses YAML for workflows, policies, adapters, and the main runtime config
-(`prism.yaml`, which contains agent, provider, channel, scheduler, and
+Prizm uses YAML for workflows, policies, adapters, and the main runtime config
+(`prizm.yaml`, which contains agent, provider, channel, scheduler, and
 remembrance sections). Each section below shows a real example and documents its
 fields. Status labels:
 
@@ -21,17 +21,17 @@ fields. Status labels:
 | Workflow YAML | `examples/workflows/demo-echo.yaml` | Ordered workflow steps | Preview/Stable |
 | Policy YAML | `policies/default.yaml` | Allow/deny/approval rules | Preview |
 | Adapter step (workflow) | `examples/workflows/demo-adapter.yaml` | Dispatch to an adapter | Preview |
-| Agent config | `prism.yaml` (`agents:`) | Agent roles/providers | Experimental |
-| Provider config | `prism.yaml` (`agents[].provider/model`) | Model providers | Experimental |
-| Scheduler config | `prism.yaml` (`prism.scheduler`) | Scheduled runs | Experimental |
-| MCP config | `prism.yaml` (`mcp_servers`) | MCP tool servers | Experimental |
-| Remembrance config | `prism.yaml` (`remembrance`) | Memory service client | Experimental |
+| Agent config | `prizm.yaml` (`agents:`) | Agent roles/providers | Experimental |
+| Provider config | `prizm.yaml` (`agents[].provider/model`) | Model providers | Experimental |
+| Scheduler config | `prizm.yaml` (`prizm.scheduler`) | Scheduled runs | Experimental |
+| MCP config | `prizm.yaml` (`mcp_servers`) | MCP tool servers | Experimental |
+| Remembrance config | `prizm.yaml` (`remembrance`) | Memory service client | Experimental |
 
 ## Workflow YAML
 
 ### Purpose
 
-Defines a named workflow that runs Prism steps in order. Workflows are loaded
+Defines a named workflow that runs Prizm steps in order. Workflows are loaded
 from `examples/workflows/`.
 
 ### Example
@@ -69,7 +69,7 @@ Natural Gates workflow configs (`version: 2`, such as `examples/workflows/gated-
 | Positive integer | Explicit run ceiling in tokens. |
 | Less than `-1` | Invalid; config loading rejects it. |
 
-Project entries in `prism.yaml` may set `projects[].token_budget` with the same `-1` / `0` / positive semantics. A project token budget overrides the workflow's `global.max_total_tokens` for that project.
+Project entries in `prizm.yaml` may set `projects[].token_budget` with the same `-1` / `0` / positive semantics. A project token budget overrides the workflow's `global.max_total_tokens` for that project.
 
 ### Step Fields
 
@@ -155,7 +155,7 @@ policies:
 ## Adapter YAML
 
 Adapter dispatch is expressed as a workflow step (`type: dispatch.run`) as shown
-above. Inspect available adapters with `prism adapter list|show|health`. The
+above. Inspect available adapters with `prizm adapter list|show|health`. The
 `echo` adapter is safe and used by the adapter demo. Domain adapters (e.g.
 trading) are gated by policy — see the `deny_live_trading_adapter` rule in
 `policies/default.yaml`.
@@ -164,7 +164,7 @@ trading) are gated by policy — see the `deny_live_trading_adapter` rule in
 
 ### Purpose
 
-Agents are defined under `agents:` in `prism.yaml`. Each agent's `id` becomes its
+Agents are defined under `agents:` in `prizm.yaml`. Each agent's `id` becomes its
 event namespace prefix.
 
 ### Example
@@ -203,7 +203,7 @@ agents:
 ## Provider YAML
 
 Providers are not a separate file; they are selected per agent via `provider:`
-and `model:` (see Agent YAML) or via `--provider`/`--model` on `prism run`.
+and `model:` (see Agent YAML) or via `--provider`/`--model` on `prizm run`.
 API-backed providers require credentials in environment variables (e.g.
 `OPENAI_API_KEY`).
 
@@ -212,19 +212,77 @@ API-backed providers require credentials in environment variables (e.g.
 ### Example
 
 ```yaml
-prism:
+prizm:
   scheduler:
     enabled: false
     jobs:
       - name: "status-report"
         schedule: "0 */2 * * *"
-        event: "prism.task.scheduled"
+        event: "prizm.task.scheduled"
         payload:
           action: "status_report"
         enabled: true
 ```
 
 Full cron reference: [docs/SCHEDULER.md](../operations/SCHEDULER.md).
+
+## Freewill YAML
+
+### Purpose
+
+Freewill is Prizm's decision-only autonomous selector. It can wake on a schedule
+or a configured event trigger, generate scored candidates, and pick one to
+propose after policy review and human approval. The freewill block lives in
+`prizm.yaml`.
+
+### Example
+
+```yaml
+freewill:
+  enabled: false
+  agent_id: "lumi-selector"
+  project_id: "example-project"
+  model: "glm-5.3-flash:cloud"
+  objective: "Consider bounded workflow improvements; prefer small, safe, reviewable proposals"
+  scheduling:
+    enabled: true
+    schedule: "*/10 * * * *"
+    event_kinds:
+      - "prizm.task.completed"
+  notify_channel_id: "example-channel-id"
+  notify_allow_user_ids:
+    - "example-user-id"
+```
+
+### Fields
+
+| Field | Type | Required? | Description |
+|---|---|---:|---|
+| `enabled` | bool | Yes | Master switch; everything defaults off without it |
+| `agent_id` | string | No | Dedicated selector agent (must have no fallback providers) |
+| `project_id` | string | No | Scope hint passed to the selector |
+| `model` | string | No | Selector model override |
+| `objective` | string | No | Host-authored subject context, ≤512 UTF-8 bytes, one line |
+| `scheduling.enabled` | bool | No | Enables the cron timer wake source |
+| `scheduling.schedule` | string | No | Cron expression (e.g. `*/10 * * * *`) |
+| `scheduling.event_kinds` | list | No | Exact event kinds that may wake Freewill; empty by default, works independently of the timer flag, no NATS wildcards, at most 16 |
+| `notify_channel_id` | string | No | Discord channel for curated lifecycle notifications; empty = off |
+| `notify_allow_user_ids` | list | No | Discord user IDs allowed to use Approve/Deny buttons; empty = card-only notifications |
+
+### Notification semantics
+
+Notifications are durable: the runtime writes enriched events (title, score,
+reason, scope) into the canonical freewill event store; a dedicated outbox
+(`freewill.db-notifications.db`) drains them to Discord with retry/backoff,
+and a startup reconciler rescans the canonical store after the persisted
+cursor, so **no notification is lost across restarts**. Relay subjects are
+curated: proposals, decisions, decision reconciliation, policy denials, and
+selection halts. Per-attempt chatter (wake claims, selection retries) is
+excluded by design.
+
+Non-loopback API binds additionally require `api.auth_token` (see the API
+section of `prizm.yaml.example`); the loopback-only default is enforced by
+config validation.
 
 ## MCP YAML
 
@@ -242,7 +300,7 @@ mcp_auto_approve: false
 ```
 
 MCP tools register as `mcp_<name>_<tool>` and run through the same policy engine
-as built-in tools. Probe before enabling: `prism mcp probe`.
+as built-in tools. Probe before enabling: `prizm mcp probe`.
 
 ## Remembrance YAML
 
@@ -262,7 +320,7 @@ remembrance:
 - Multi-agent: [`examples/workflows/demo-agents.yaml`](../../examples/workflows/demo-agents.yaml)
 - Gated loop: [`examples/workflows/gated-loop.yaml`](../../examples/workflows/gated-loop.yaml)
 - Policy: [`policies/default.yaml`](../../policies/default.yaml)
-- Full runtime config: [`prism.yaml.example`](../../prism.yaml.example)
+- Full runtime config: [`prizm.yaml.example`](../../prizm.yaml.example)
 
 ## Validation Rules
 
@@ -273,10 +331,10 @@ remembrance:
 - `decision` must be one of `allowed`, `denied`, `requires_approval`.
 - Secrets should not be stored in YAML — use environment variables for API keys.
 
-Validate your `prism.yaml` with:
+Validate your `prizm.yaml` with:
 
 ```bash
-go run ./cmd/prism-cli config --config prism.yaml
+go run ./cmd/prizm-cli config --config prizm.yaml
 ```
 
 ## Common Mistakes
@@ -315,5 +373,71 @@ Good — reference an environment variable instead:
 
 ```yaml
 # set OPENAI_API_KEY in your environment; do not inline the key
-auth_token_env: "PRISM_API_TOKEN"
+auth_token_env: "PRIZM_API_TOKEN"
 ```
+
+## Agent Loop Config
+
+### V71: Dual-Mode Agent Loop
+
+The agent loop controls how Prizm executes multi-turn tool calls. Two modes are available:
+
+- **`classic`** (default): Capped iteration loop with nudge at 50, tool stripping at 80, hard cap at 100.
+- **`agentic`**: While-true loop with doom detection (pauses on 3 identical calls), nudge at 50, tool strip at 80, hard limit at 200.
+
+```yaml
+prizm:
+  # Global agent loop mode (classic or agentic)
+  agent_loop: "classic"
+
+agents:
+  - id: lumi
+    # Per-agent override (empty = use global setting)
+    agent_loop: "agentic"
+```
+
+### Doom Detection (agentic mode only)
+
+When the agentic loop detects 3 consecutive identical tool calls (same tool + same arguments), it:
+1. Injects a system message telling the model to break out
+2. Resets the doom detector
+3. Gives the model one more chance to self-correct
+
+This prevents infinite loops without hard-stopping the agent mid-task.
+
+### When to Use Agentic Mode
+
+- Use **classic** for simple conversations and bounded tasks
+- Use **agentic** for complex multi-step work (research, coding, plan execution)
+- Agentic mode allows the model to continue executing after plan creation instead of stopping
+
+## Context Mode Config (V72)
+
+### Open Book Context Strategy
+
+Controls how workspace context (SOUL.md, AGENTS.md, MEMORY.md, etc.) is injected into the system prompt.
+
+- **`full`** (default): All context files are loaded into the system prompt. ~150K tokens.
+- **`open_book`**: Only file summaries (first 20 lines) and a structured index are injected. ~2K tokens. The model uses `read_file` to load specific files on demand.
+
+```yaml
+prizm:
+  # Global context mode (full or open_book)
+  context_mode: "open_book"
+
+agents:
+  - id: lumi
+    # Per-agent override (empty = use global setting)
+    context_mode: "full"  # Override: this agent gets full context
+```
+
+### Why Open Book?
+
+In agentic mode, the model makes many tool calls. Each tool result adds to the conversation context. Starting with 150K tokens of workspace context means the model hits its context window after just 2-3 tool calls, causing failover or empty responses.
+
+Open book mode reduces the initial prompt to ~2K tokens, leaving room for 50+ tool calls before hitting context limits.
+
+### When to Use Which?
+
+- **`full`**: Simple conversations, few tool calls, or when the model needs all context upfront
+- **`open_book`**: Complex tasks, many tool calls, agentic mode, or when using models with smaller context windows

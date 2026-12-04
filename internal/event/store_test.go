@@ -225,3 +225,123 @@ func TestSQLiteEventStore_WALMode(t *testing.T) {
 		t.Errorf("journal_mode = %q, want wal", mode)
 	}
 }
+
+func TestSQLiteEventStore_QueryOrdersByIDNotTimestamp(t *testing.T) {
+	store, err := NewSQLiteEventStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteEventStore() error = %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	// Both events share one colliding timestamp. Insert the lexically
+	// larger ID first so an insertion-order or timestamp-order query would
+	// return it first; ORDER BY id ASC must still return evt_a before
+	// evt_b.
+	const collidingTimestamp = "2026-07-30T12:00:00Z"
+	later := Event{
+		ID:        "evt_b_second",
+		Type:      "prism.task.created",
+		Timestamp: collidingTimestamp,
+		Payload:   map[string]any{},
+		Metadata:  EventMetadata{RunID: "run_id_order"},
+	}
+	earlier := Event{
+		ID:        "evt_a_first",
+		Type:      "prism.task.created",
+		Timestamp: collidingTimestamp,
+		Payload:   map[string]any{},
+		Metadata:  EventMetadata{RunID: "run_id_order"},
+	}
+	if err := store.Store(ctx, later); err != nil {
+		t.Fatalf("store later: %v", err)
+	}
+	if err := store.Store(ctx, earlier); err != nil {
+		t.Fatalf("store earlier: %v", err)
+	}
+
+	results, err := store.Query(ctx, EventFilter{RunID: "run_id_order"})
+	if err != nil {
+		t.Fatalf("Query() error = %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 events, got %d", len(results))
+	}
+	if results[0].ID != "evt_a_first" || results[1].ID != "evt_b_second" {
+		t.Fatalf("events not ordered by id: got [%s, %s], want [evt_a_first, evt_b_second]",
+			results[0].ID, results[1].ID)
+	}
+}
+
+func TestSQLiteEventStore_QueryInInsertionOrderPageUsesRowIDCursor(t *testing.T) {
+	store, err := NewSQLiteEventStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteEventStore() error = %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	for _, id := range []string{"evt_c", "evt_a", "evt_b"} {
+		if err := store.Store(ctx, Event{ID: id, Type: "prizm.memory.capture.pending", Timestamp: "2026-10-08T00:00:00Z", Payload: map[string]any{}, Metadata: EventMetadata{RunID: "run_causal_page"}}); err != nil {
+			t.Fatalf("store %s: %v", id, err)
+		}
+	}
+
+	first, cursor, err := store.QueryInInsertionOrderPage(ctx, EventFilter{RunID: "run_causal_page", Limit: 2}, 0)
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if len(first) != 2 || first[0].ID != "evt_c" || first[1].ID != "evt_a" || cursor == 0 {
+		t.Fatalf("first page=%#v cursor=%d, want insertion order and cursor", first, cursor)
+	}
+	second, next, err := store.QueryInInsertionOrderPage(ctx, EventFilter{RunID: "run_causal_page", Limit: 2}, cursor)
+	if err != nil {
+		t.Fatalf("second page: %v", err)
+	}
+	if len(second) != 1 || second[0].ID != "evt_b" || next <= cursor {
+		t.Fatalf("second page=%#v next=%d cursor=%d", second, next, cursor)
+	}
+}
+
+func TestSQLiteEventStore_DuplicateEventIDIsIdempotent(t *testing.T) {
+	store, err := NewSQLiteEventStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteEventStore() error = %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	evt := Event{
+		ID:        "evt_idempotent_reemit",
+		Type:      "prism.workflow.multi_agent.recovery.completed",
+		Timestamp: "2026-07-23T12:00:00Z",
+		Payload: map[string]any{
+			"run_id":      "run_idempotent",
+			"workflow_id": "phase1-reference",
+			"status":      "completed",
+			"reason":      "terminal run unchanged",
+		},
+		Metadata: EventMetadata{RunID: "run_idempotent"},
+	}
+	if err := store.Store(ctx, evt); err != nil {
+		t.Fatalf("first store: %v", err)
+	}
+	if err := store.Store(ctx, evt); err != nil {
+		t.Fatalf("duplicate store: %v", err)
+	}
+	if err := store.StoreBatch(ctx, []Event{evt, evt}); err != nil {
+		t.Fatalf("duplicate batch: %v", err)
+	}
+
+	results, err := store.Query(ctx, EventFilter{
+		RunID: "run_idempotent",
+		Type:  evt.Type,
+		Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("stored duplicates = %d, want 1", len(results))
+	}
+}

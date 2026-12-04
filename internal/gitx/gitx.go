@@ -28,7 +28,11 @@ func CreateDetachedWorktree(ctx context.Context, root, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	_, err := RunCommand(ctx, root, "", "git", "worktree", "add", "--detach", path, "HEAD")
+	// Keep checkout normalization independent of the host's global/system Git
+	// config. The sandbox's clean-source check deliberately ignores those
+	// configs, so a Windows autocrlf setting must not make a fresh worktree
+	// appear dirty there. Committed .gitattributes eol rules remain in force.
+	_, err := RunCommand(ctx, root, "", "git", "-c", "core.autocrlf=false", "worktree", "add", "--detach", path, "HEAD")
 	if err != nil {
 		return fmt.Errorf("create worktree: %w", err)
 	}
@@ -58,6 +62,19 @@ func CreateBranchWorktree(ctx context.Context, root, path, branch, base string) 
 func RemoveWorktree(ctx context.Context, root, path string) {
 	_, _ = RunCommand(ctx, root, "", "git", "worktree", "remove", "--force", path)
 	_ = os.RemoveAll(path)
+}
+
+// RemoveWorktreeChecked removes a registered worktree and reports failures so
+// durable run cleanup can be retried after a process restart. Callers must
+// perform their own containment checks before supplying path.
+func RemoveWorktreeChecked(ctx context.Context, root, path string) error {
+	if _, err := RunCommand(ctx, root, "", "git", "worktree", "remove", "--force", path); err != nil {
+		return fmt.Errorf("git worktree remove: %w", err)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		return fmt.Errorf("remove worktree directory: %w", err)
+	}
+	return nil
 }
 
 // EnsureClean returns an ErrDirtyWorktree-wrapped error when the repository
@@ -109,8 +126,8 @@ func DeleteBranch(ctx context.Context, root, branch string) {
 
 // EnsureExcluded appends pattern to the repo's .git/info/exclude (repo-local
 // ignore, never committed) unless already present. Used so run worktrees under
-// .prism/ don't make the parent repo read as dirty in target repos that don't
-// gitignore .prism themselves.
+// .prizm/ don't make the parent repo read as dirty in target repos that don't
+// gitignore .prizm themselves.
 func EnsureExcluded(ctx context.Context, root, pattern string) error {
 	gitDir, err := RunCommand(ctx, root, "", "git", "rev-parse", "--git-common-dir")
 	if err != nil {
@@ -139,8 +156,32 @@ func EnsureExcluded(ctx context.Context, root, pattern string) error {
 // RunCommand executes name with args in dir, feeding stdin when non-empty,
 // and returns the combined output. Errors include the trimmed output.
 func RunCommand(ctx context.Context, dir, stdin, name string, args ...string) (string, error) {
+	// A host-level core.excludesFile can point at an unreadable profile path
+	// (common in managed Windows environments). Git then writes warnings to
+	// stderr, which makes a clean-tree check look dirty to callers that include
+	// combined output. Disable only the global excludes file for this isolated
+	// plumbing command; repository-local excludes remain active.
+	if name == "git" {
+		owned, err := ownedScopeForCommand(ctx, dir)
+		if err != nil {
+			return "", err
+		}
+		if owned != nil && hasRepositoryOverride(args) {
+			return "", fmt.Errorf("git repository override is not allowed for an owned worktree")
+		}
+		prefix := []string{"-c", "core.excludesFile="}
+		if owned != nil {
+			prefix = append([]string{"-c", "safe.directory=" + owned.workspace}, prefix...)
+		}
+		args = append(prefix, args...)
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
+	if name == "git" {
+		if _, scoped := ctx.Value(ownedWorktreeContextKey{}).(*ownedWorktreeScope); scoped {
+			cmd.Env = filteredGitEnvironment(os.Environ())
+		}
+	}
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}

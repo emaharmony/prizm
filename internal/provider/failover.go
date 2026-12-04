@@ -4,11 +4,44 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"strings"
-
-	"github.com/emaharmony/prism/internal/retry"
+	"sync"
 )
+
+// exhaustedTargets tracks (provider, model) pairs that have hit an
+// account-level usage quota (ErrQuotaExhausted), for the lifetime of this
+// process. Package-level and shared across every FailoverProvider instance,
+// since quota exhaustion is a fact about the (provider, model) pair itself,
+// not about any one FailoverProvider object — instances may be constructed
+// fresh per call in some code paths. Cleared only by a process restart
+// ("the end of the session"); there is deliberately no time-based expiry,
+// since a weekly quota won't reset on a schedule this process can predict.
+var (
+	exhaustedMu      sync.Mutex
+	exhaustedTargets = map[string]bool{}
+)
+
+func targetKey(t FailoverTarget) string {
+	return t.ProviderName + ":" + t.Model
+}
+
+func isTargetExhausted(t FailoverTarget) bool {
+	exhaustedMu.Lock()
+	defer exhaustedMu.Unlock()
+	return exhaustedTargets[targetKey(t)]
+}
+
+func markTargetExhausted(t FailoverTarget) {
+	exhaustedMu.Lock()
+	defer exhaustedMu.Unlock()
+	if !exhaustedTargets[targetKey(t)] {
+		exhaustedTargets[targetKey(t)] = true
+		log.Printf("provider/failover: %s/%s hit its usage quota — skipping it for the rest of this session", t.ProviderName, t.Model)
+	}
+}
 
 // FailoverTarget identifies one concrete provider/model attempt.
 type FailoverTarget struct {
@@ -17,7 +50,11 @@ type FailoverTarget struct {
 	Model        string
 }
 
-// FailoverProvider applies an ordered model chain to one agent. It supports
+// FailoverProvider applies one ordered pass through the configured target list
+// to one logical provider call. Each target is invoked at most once; durable
+// role recovery owns same-target retries. Target fanout is bounded by the
+// configured list length and remains part of the current role attempt.
+// It supports
 // both native chat providers and text-only providers such as Codex and Claude
 // Code, translating their JSON tool requests into ChatGenerate responses.
 type FailoverProvider struct {
@@ -31,21 +68,29 @@ func NewFailoverProvider(targets []FailoverTarget) *FailoverProvider {
 func (p *FailoverProvider) Generate(ctx context.Context, req GenerateRequest) (GenerateResponse, error) {
 	var lastErr error
 	for index, target := range p.targets {
-		for attempt := 0; attempt < 2; attempt++ {
-			if err := ctx.Err(); err != nil {
-				return GenerateResponse{}, err
-			}
-			request := req
-			request.Model = target.Model
-			resp, err := target.Provider.Generate(ctx, request)
-			if err == nil {
-				return annotateGenerate(resp, target, index > 0), nil
-			}
-			lastErr = err
-			if !retry.IsRetryable(err) {
-				break
-			}
+		if isTargetExhausted(target) {
+			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return GenerateResponse{}, err
+		}
+		request := req
+		request.Model = target.Model
+		resp, err := target.Provider.Generate(ctx, request)
+		if err == nil {
+			return annotateGenerate(resp, target, index > 0), nil
+		}
+		lastErr = err
+		if errors.Is(err, ErrQuotaExhausted) {
+			markTargetExhausted(target)
+		}
+		if ctx.Err() != nil {
+			return GenerateResponse{}, ctx.Err()
+		}
+		log.Printf("provider/failover: %s/%s failed (%v), trying next configured target", target.ProviderName, target.Model, err)
+	}
+	if lastErr == nil {
+		return GenerateResponse{}, fmt.Errorf("all model targets are exhausted (quota) or none configured")
 	}
 	return GenerateResponse{}, fmt.Errorf("all model targets failed: %w", lastErr)
 }
@@ -54,27 +99,35 @@ func (p *FailoverProvider) ChatGenerate(ctx context.Context, req ChatGenerateReq
 	var lastErr error
 	compacted := false
 	for index, target := range p.targets {
-		for attempt := 0; attempt < 2; attempt++ {
-			if err := ctx.Err(); err != nil {
-				return ChatGenerateResponse{}, err
-			}
-			request := req
-			request.Model = target.Model
-			if compacted {
-				request = compactChatRequest(request)
-			}
-			resp, err := callChatTarget(ctx, target, request)
-			if err == nil {
-				return annotateChat(resp, target, index > 0, compacted), nil
-			}
-			lastErr = err
-			if isContextLimit(err) {
-				compacted = true
-			}
-			if !retry.IsRetryable(err) {
-				break
-			}
+		if isTargetExhausted(target) {
+			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return ChatGenerateResponse{}, err
+		}
+		request := req
+		request.Model = target.Model
+		if compacted {
+			request = compactChatRequest(request)
+		}
+		resp, err := callChatTarget(ctx, target, request)
+		if err == nil {
+			return annotateChat(resp, target, index > 0, compacted), nil
+		}
+		lastErr = err
+		if errors.Is(err, ErrQuotaExhausted) {
+			markTargetExhausted(target)
+		}
+		if isContextLimit(err) {
+			compacted = true
+		}
+		if ctx.Err() != nil {
+			return ChatGenerateResponse{}, ctx.Err()
+		}
+		log.Printf("provider/failover: %s/%s failed (%v), trying next configured target", target.ProviderName, target.Model, err)
+	}
+	if lastErr == nil {
+		return ChatGenerateResponse{}, fmt.Errorf("all model targets are exhausted (quota) or none configured")
 	}
 	return ChatGenerateResponse{}, fmt.Errorf("all model targets failed: %w", lastErr)
 }
@@ -105,7 +158,7 @@ func flattenChatRequest(req ChatGenerateRequest) string {
 		fmt.Fprintf(&b, "[%s] %s\n", message.Role, message.Content)
 	}
 	if len(req.Tools) > 0 {
-		b.WriteString("\nAvailable Prism tools:\n")
+		b.WriteString("\nAvailable Prizm tools:\n")
 		for _, tool := range req.Tools {
 			schema, _ := json.Marshal(tool.Function.Parameters)
 			fmt.Fprintf(&b, "- %s: %s Parameters: %s\n", tool.Function.Name, tool.Function.Description, schema)

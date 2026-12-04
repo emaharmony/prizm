@@ -2,8 +2,10 @@ package stage
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -76,13 +78,13 @@ func TestRemembranceStage_ContextBuild(t *testing.T) {
 		case "/v1/context/build":
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte(`{
-				"project_id": "prism",
+				"project_id": "prizm",
 				"agent_id": "lumi",
 				"task": "who is ema",
 				"selected_memories": ["m1"],
 				"context_markdown": "# Retrieved Remembrance Context\n\n## Task\nwho is ema\n\n## Relevant Context\n- **Ema is the founder** \u2014 Ema founded the project\n",
 				"context_json": {
-					"project_id": "prism",
+					"project_id": "prizm",
 					"agent_id": "lumi",
 					"task": "who is ema",
 					"selected_memories": [
@@ -100,7 +102,7 @@ func TestRemembranceStage_ContextBuild(t *testing.T) {
 
 	s := NewRemembranceStage(true, false, server.URL, WithCapture(false), WithContext(true))
 
-	rc := &RunContext{Task: "who is ema", Project: "prism", Agent: "lumi"}
+	rc := &RunContext{Task: "who is ema", Project: "prizm", Agent: "lumi"}
 	_, result, err := s.Execute(context.Background(), rc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -135,7 +137,7 @@ func TestRemembranceStage_Capture(t *testing.T) {
 				"category": "project",
 				"tier": "persist",
 				"summary": "Agent output captured",
-				"topics": ["prism", "remembrance"],
+				"topics": ["prizm", "remembrance"],
 				"entities": ["ema"],
 				"new_entities": [],
 				"edges_created": 1
@@ -148,7 +150,7 @@ func TestRemembranceStage_Capture(t *testing.T) {
 
 	s := NewRemembranceStage(true, false, server.URL, WithCapture(true), WithContext(false))
 
-	rc := &RunContext{Task: "test task", Agent: "lumi", Project: "prism", LLMResponse: "I've completed the task."}
+	rc := &RunContext{Task: "test task", Agent: "lumi", Project: "prizm", LLMResponse: "I've completed the task."}
 	_, result, err := s.Execute(context.Background(), rc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -158,6 +160,81 @@ func TestRemembranceStage_Capture(t *testing.T) {
 	}
 	if !captureCalled {
 		t.Error("expected capture to be called")
+	}
+}
+
+func TestRemembranceStageCaptureExcludesPrivateReasoningAndPreservesCode(t *testing.T) {
+	const raw = "<think>PRIVATE_CANARY</think>Apply this patch:\n```diff\n+literal <think>patch text</think>\n```"
+	const want = "Apply this patch:\n```diff\n+literal <think>patch text</think>\n```"
+	var captured string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/health":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		case "/v1/memory/ingest":
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode capture payload: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			captured, _ = payload["content"].(string)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"memory_id":"mem_privacy","status":"ingested"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	stage := NewRemembranceStage(true, false, server.URL, WithCapture(true), WithContext(false))
+	rc := &RunContext{Task: "test", Agent: "lumi", Project: "prizm", LLMResponse: raw}
+	_, result, err := stage.Execute(context.Background(), rc)
+	if err != nil || !result.Success {
+		t.Fatalf("Execute() = success %v, err %v", result.Success, err)
+	}
+	if captured != want || strings.Contains(captured, "PRIVATE_CANARY") {
+		t.Fatalf("captured content = %q, want sanitized fenced text %q", captured, want)
+	}
+	if rc.LLMResponse != raw {
+		t.Fatalf("capture changed internal raw response: %q", rc.LLMResponse)
+	}
+}
+
+func TestRemembranceStageCaptureSkipsIncompleteReasoningAndToolPayload(t *testing.T) {
+	for name, raw := range map[string]string{
+		"incomplete_reasoning": "Public preface. <think>PRIVATE_CANARY",
+		"tool_request":         `{"type":"tool_request","tool":"write_file","input":{"content":"<think>literal code</think>"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			captureCalled := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/health":
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`{"status":"ok"}`))
+				case "/v1/memory/ingest":
+					captureCalled = true
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			stage := NewRemembranceStage(true, false, server.URL, WithCapture(true), WithContext(false))
+			rc := &RunContext{Task: "test", Agent: "lumi", Project: "prizm", LLMResponse: raw}
+			_, result, err := stage.Execute(context.Background(), rc)
+			if err != nil || !result.Success {
+				t.Fatalf("Execute() = success %v, err %v", result.Success, err)
+			}
+			if captureCalled {
+				t.Fatal("capture called without a public final response")
+			}
+			if rc.LLMResponse != raw {
+				t.Fatalf("capture changed internal raw response: %q", rc.LLMResponse)
+			}
+		})
 	}
 }
 
@@ -185,7 +262,7 @@ func TestRemembranceStage_CaptureAndContext(t *testing.T) {
 		case "/v1/context/build":
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte(`{
-				"project_id": "prism",
+				"project_id": "prizm",
 				"agent_id": "lumi",
 				"task": "test",
 				"selected_memories": [],
@@ -200,7 +277,7 @@ func TestRemembranceStage_CaptureAndContext(t *testing.T) {
 
 	s := NewRemembranceStage(true, false, server.URL, WithCapture(true), WithContext(true))
 
-	rc := &RunContext{Task: "test task", Agent: "lumi", Project: "prism", LLMResponse: "Done."}
+	rc := &RunContext{Task: "test task", Agent: "lumi", Project: "prizm", LLMResponse: "Done."}
 	_, result, err := s.Execute(context.Background(), rc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -229,7 +306,7 @@ func TestRemembranceStage_EmptyOutput(t *testing.T) {
 		}
 		if r.URL.Path == "/v1/context/build" {
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"project_id":"prism","task":"test","selected_memories":[],"context_markdown":"","token_count":0}`))
+			w.Write([]byte(`{"project_id":"prizm","task":"test","selected_memories":[],"context_markdown":"","token_count":0}`))
 		}
 	}))
 	defer server.Close()
@@ -264,7 +341,7 @@ func TestRemembranceStage_ContextBuildFails_Required(t *testing.T) {
 
 	s := NewRemembranceStage(true, true, server.URL, WithCapture(false), WithContext(true))
 
-	rc := &RunContext{Task: "test task", Agent: "lumi", Project: "prism"}
+	rc := &RunContext{Task: "test task", Agent: "lumi", Project: "prizm"}
 	_, result, err := s.Execute(context.Background(), rc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -295,7 +372,7 @@ func TestRemembranceStage_ContextBuildFails_Graceful(t *testing.T) {
 
 	s := NewRemembranceStage(true, false, server.URL, WithCapture(false), WithContext(true))
 
-	rc := &RunContext{Task: "test task", Agent: "lumi", Project: "prism"}
+	rc := &RunContext{Task: "test task", Agent: "lumi", Project: "prizm"}
 	_, result, err := s.Execute(context.Background(), rc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -318,7 +395,7 @@ func TestRemembranceStage_HealthCheckCache(t *testing.T) {
 			w.Write([]byte(`{"status":"ok"}`))
 		case "/v1/context/build":
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"project_id":"prism","task":"test","selected_memories":[],"context_markdown":"","token_count":0}`))
+			w.Write([]byte(`{"project_id":"prizm","task":"test","selected_memories":[],"context_markdown":"","token_count":0}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

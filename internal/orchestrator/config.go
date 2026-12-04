@@ -1,5 +1,5 @@
-// Package orchestrator provides the persistent daemon that runs Prism as a
-// live service. Config holds the prism.yaml configuration.
+// Package orchestrator provides the persistent daemon that runs Prizm as a
+// live service. Config holds the prizm.yaml configuration.
 package orchestrator
 
 import (
@@ -12,22 +12,24 @@ import (
 	"strings"
 	"time"
 
-	"github.com/emaharmony/prism/internal/agent"
-	"github.com/emaharmony/prism/internal/cost"
+	"github.com/emaharmony/prizm/internal/agent"
+	"github.com/emaharmony/prizm/internal/cost"
+	"github.com/emaharmony/prizm/internal/freewill"
+	"github.com/emaharmony/prizm/internal/validation"
 	"gopkg.in/yaml.v3"
 )
 
-// Config represents the full Prism configuration loaded from prism.yaml.
+// Config represents the full Prizm configuration loaded from prizm.yaml.
 //
 // The config defines agents, channels (Discord, Telegram, etc.),
 // registered actions, and service settings. It is the single source of
-// truth for how Prism runs — no OpenClaw dependency.
+// truth for how Prizm runs — no OpenClaw dependency.
 //
 // Agent IDs become event namespace prefixes. If no ID is provided,
-// the system auto-generates: prism1, prism2, prism3, etc.
+// the system auto-generates: prizm1, prizm2, prizm3, etc.
 type Config struct {
-	// Prism holds top-level service settings.
-	Prism PrismConfig `yaml:"prism"`
+	// Prizm holds top-level service settings.
+	Prizm PrizmConfig `yaml:"prizm"`
 
 	// API configures HTTP API authentication and CORS.
 	API APIServerConfig `yaml:"api"`
@@ -38,7 +40,7 @@ type Config struct {
 	// Usage configures the dashboard token-usage tracker's time windows.
 	Usage UsageConfig `yaml:"usage"`
 
-	// Bridge configures signed cross-Prism protocol subjects.
+	// Bridge configures signed cross-Prizm protocol subjects.
 	Bridge BridgeConfig `yaml:"bridge"`
 
 	// Codex configures subscription-backed Codex CLI task delegation.
@@ -54,16 +56,23 @@ type Config struct {
 	// FactoryMonitor configures local Roblox Factory status notifications.
 	FactoryMonitor FactoryMonitorConfig `yaml:"factory_monitor"`
 
+	// Freewill declares the experimental intention-contract feature switches.
+	// These switches are schema only; this configuration does not start a loop.
+	Freewill FreewillConfig `yaml:"freewill"`
+
 	// Shell configures the shell tool access control for free mode.
 	Shell ShellConfig `yaml:"shell"`
 
-	// Agents defines the agents Prism should register.
+	// Agents defines the agents Prizm should register.
 	// Each agent gets its own event namespace based on its ID.
 	Agents []AgentConfig `yaml:"agents"`
 
 	// Projects defines the assignable projects the gated loop can work on.
 	// Replaces hardcoded repo paths so projects are dynamic/assignable.
 	Projects []ProjectConfig `yaml:"projects"`
+
+	// ValidationProfiles registers host-authored command profiles available to workflows.
+	ValidationProfiles []validation.Profile `yaml:"validation_profiles"`
 
 	// Channels defines messaging channels (Discord, Telegram, etc.).
 	Channels []ChannelConfig `yaml:"channels"`
@@ -80,6 +89,9 @@ type Config struct {
 	// Remembrance configures the memory service.
 	Remembrance RemembranceConfig `yaml:"remembrance"`
 
+	// Memory configures the local memory store.
+	Memory MemoryConfig `yaml:"memory"`
+
 	// ChannelRoles maps Discord channel IDs to role names that determine
 	// which state action applies. Role names must match state_actions keys.
 	ChannelRoles []ChannelRole `yaml:"channel_roles"`
@@ -95,6 +107,347 @@ type Config struct {
 	MCPAutoApprove bool `yaml:"mcp_auto_approve"`
 }
 
+// FreewillConfig contains feature-off-by-default Freewill configuration.
+// Enabling these flags alone does not activate scheduling or execution.
+type FreewillConfig struct {
+	Enabled   bool   `yaml:"enabled"`
+	AgentID   string `yaml:"agent_id,omitempty"`
+	ProjectID string `yaml:"project_id,omitempty"`
+	// ProjectProfileRepositoryURL binds an optional ignored .codex/private-context/<project_id>.json import.
+	ProjectProfileRepositoryURL string `yaml:"project_profile_repository_url,omitempty"`
+	ProjectProfileCommitSHA     string `yaml:"project_profile_commit_sha,omitempty"`
+	Model                       string `yaml:"model,omitempty"`
+	// Objective is explicit host-authored selector context. It is sent to the configured provider, including remote/cloud providers; it grants no authority.
+	Objective       string                   `yaml:"objective,omitempty"`
+	ReasoningEffort string                   `yaml:"reasoning_effort,omitempty"`
+	PolicyDir       string                   `yaml:"policy_dir,omitempty"`
+	Scheduling      FreewillSchedulingConfig `yaml:"scheduling"`
+	Execution       FreewillExecutionConfig  `yaml:"execution"`
+	// DiaryEnabled opts in to a local retrospective after a host terminal fact.
+	// It requires the exact project fact binding and an explicit owner identity.
+	DiaryEnabled bool   `yaml:"diary_enabled,omitempty"`
+	DiaryOwnerID string `yaml:"diary_owner_id,omitempty"`
+	// DiaryAnnotationsEnabled opts in to a local owner-only append-only annotation API.
+	DiaryAnnotationsEnabled bool   `yaml:"diary_annotations_enabled,omitempty"`
+	DiaryAnnotationsOwnerID string `yaml:"diary_annotations_owner_id,omitempty"`
+	// TaskAppraisalEnabled opts in to a separate qualitative task-level self-report.
+	TaskAppraisalEnabled bool   `yaml:"task_appraisal_enabled,omitempty"`
+	TaskAppraisalOwnerID string `yaml:"task_appraisal_owner_id,omitempty"`
+	// TaskSurprise opts in to append-only surprise auditing for one exact,
+	// host-bound roadmap action. It records no preference mutation or authority.
+	TaskSurprise FreewillTaskSurpriseConfig `yaml:"task_surprise,omitempty"`
+	// TaskReflectionEnabled opts in to one bounded local hypothesis probe after appraisal.
+	TaskReflectionEnabled bool   `yaml:"task_reflection_enabled,omitempty"`
+	TaskReflectionOwnerID string `yaml:"task_reflection_owner_id,omitempty"`
+	// PreferenceHypothesisEnabled opts in to a single local current-preference hypothesis from two task pairs.
+	PreferenceHypothesisEnabled bool     `yaml:"preference_hypothesis_enabled,omitempty"`
+	PreferenceHypothesisOwnerID string   `yaml:"preference_hypothesis_owner_id,omitempty"`
+	PreferenceHypothesisTaskIDs []string `yaml:"preference_hypothesis_task_ids,omitempty"`
+	// PreferenceHypothesisRetentionSeconds opts in to bounded retention of
+	// derived preference hypotheses and their challenges/revisions. Zero is off.
+	PreferenceHypothesisRetentionSeconds int `yaml:"preference_hypothesis_retention_seconds,omitempty"`
+	// PreferenceInfluenceEnabled opts in to a weak, local-only advisory at phase-two choice.
+	PreferenceInfluenceEnabled bool   `yaml:"preference_influence_enabled,omitempty"`
+	PreferenceInfluenceOwnerID string `yaml:"preference_influence_owner_id,omitempty"`
+	// StrategyExperimentEnabled opts in to one local record-only comparison of two fixed task runs.
+	StrategyExperimentEnabled     bool     `yaml:"strategy_experiment_enabled,omitempty"`
+	StrategyExperimentOwnerID     string   `yaml:"strategy_experiment_owner_id,omitempty"`
+	StrategyExperimentIDs         []string `yaml:"strategy_experiment_ids,omitempty"`
+	StrategyExperimentVersions    []string `yaml:"strategy_experiment_versions,omitempty"`
+	StrategyExperimentPatchSHA256 []string `yaml:"strategy_experiment_patch_sha256,omitempty"`
+	StrategyVariantID             string   `yaml:"strategy_variant_id,omitempty"`
+	StrategyVariantVersion        string   `yaml:"strategy_variant_version,omitempty"`
+	StrategyVariantPatchSHA256    string   `yaml:"strategy_variant_patch_sha256,omitempty"`
+	// GoalProposalEnabled opts in to local qualitative goal hypotheses from task evidence.
+	GoalProposalEnabled bool   `yaml:"goal_proposal_enabled,omitempty"`
+	GoalProposalOwnerID string `yaml:"goal_proposal_owner_id,omitempty"`
+	// PromiseConfirmation binds one synthetic, bounded user-facing promise for a
+	// local record-only renegotiation proof. It is disabled by default.
+	PromiseConfirmation FreewillPromiseConfirmationConfig `yaml:"promise_confirmation,omitempty"`
+	MemoryContext       FreewillMemoryContextConfig       `yaml:"memory_context,omitempty"`
+	// QuietHoursEnabled opts in to the idle-journaling experiment: when a
+	// scheduled wake ends in sleep (nothing to propose), the selector may
+	// append one private, agent-authored entry to the journal file. The body
+	// is exactly what the agent wrote - no topics, templates, or seeds are
+	// supplied by the host. Fail-closed: disabled unless explicitly enabled,
+	// and an unwritable journal never blocks the wake from completing.
+	QuietHoursEnabled bool `yaml:"quiet_hours_enabled,omitempty"`
+	// QuietHoursOwnerID binds the journaling wake to one explicit owner identity.
+	QuietHoursOwnerID string `yaml:"quiet_hours_owner_id,omitempty"`
+	// QuietHoursJournalPath is the append-only journal file (agent-owned).
+	QuietHoursJournalPath string `yaml:"quiet_hours_journal_path,omitempty"`
+	// NotifyChannelID optionally relays curated Freewill lifecycle events
+	// (proposals, decisions, denials, halts) to a Discord channel. Empty = off.
+	NotifyChannelID string `yaml:"notify_channel_id,omitempty"`
+	// NotifyAllowUserIDs restricts who may exercise the Approve/Deny buttons on
+	// notification cards. Empty = no buttons rendered (card-only notifications).
+	NotifyAllowUserIDs []string `yaml:"notify_allow_user_ids,omitempty"`
+}
+
+type FreewillTaskSurpriseOutcome string
+
+const (
+	FreewillTaskSurpriseCompleted    FreewillTaskSurpriseOutcome = "completed"
+	FreewillTaskSurpriseNotCompleted FreewillTaskSurpriseOutcome = "not_completed"
+)
+
+// FreewillTaskSurpriseConfig binds a typed host expectation to one observed
+// project source revision. Owner scope is inherited from TaskAppraisalOwnerID.
+type FreewillTaskSurpriseConfig struct {
+	Enabled bool `yaml:"enabled,omitempty"`
+	// ContradictionAuditEnabled also appends a receipt-only E49 audit during
+	// startup recovery. It uses ExpectedOutcome as a tentative host hypothesis;
+	// observed claims are derived only from revalidated terminal receipts.
+	ContradictionAuditEnabled bool                        `yaml:"contradiction_audit_enabled,omitempty"`
+	ProjectActionID           string                      `yaml:"project_action_id,omitempty"`
+	SourceID                  string                      `yaml:"source_id,omitempty"`
+	SourceRevisionSHA256      string                      `yaml:"source_revision_sha256,omitempty"`
+	ExpectedOutcome           FreewillTaskSurpriseOutcome `yaml:"expected_outcome,omitempty"`
+}
+
+// FreewillPromiseConfirmationConfig seeds one owner-authored promise. It grants
+// no scheduling or execution authority.
+type FreewillPromiseConfirmationConfig struct {
+	Enabled   bool   `yaml:"enabled"`
+	OwnerID   string `yaml:"owner_id,omitempty"`
+	PromiseID string `yaml:"promise_id,omitempty"`
+	Scope     string `yaml:"scope,omitempty"`
+	Deadline  string `yaml:"deadline,omitempty"`
+}
+
+// FreewillSchedulingConfig is a separate opt-in switch for future wake work.
+type FreewillSchedulingConfig struct {
+	Enabled    bool     `yaml:"enabled"`
+	Schedule   string   `yaml:"schedule,omitempty"`
+	EventKinds []string `yaml:"event_kinds,omitempty"`
+}
+
+// FreewillExecutionConfig is a separate opt-in for owner-approved dispatch.
+// It remains disabled unless explicitly configured.
+type FreewillExecutionConfig struct {
+	Enabled             bool                              `yaml:"enabled"`
+	ResourceNegotiation FreewillResourceNegotiationConfig `yaml:"resource_negotiation,omitempty"`
+}
+
+// FreewillResourceNegotiationConfig enables one host-bounded MaxTransitions
+// extension path for an approved child task. It is disabled by default.
+type FreewillResourceNegotiationConfig struct {
+	Enabled          bool   `yaml:"enabled"`
+	OwnerID          string `yaml:"owner_id,omitempty"`
+	InitialAllowance int    `yaml:"initial_allowance,omitempty"`
+	Increment        int    `yaml:"increment,omitempty"`
+	HardCeiling      int    `yaml:"hard_ceiling,omitempty"`
+}
+
+// FreewillMemoryContextConfig is an explicit project-scoped allowlist for
+// local prior terminal facts and diary retrospectives used during selection.
+type FreewillMemoryContextConfig struct {
+	Enabled         bool     `yaml:"enabled"`
+	OwnerID         string   `yaml:"owner_id,omitempty"`
+	SourceAllowlist []string `yaml:"source_allowlist,omitempty"`
+}
+
+// ValidateHostBinding checks the opt-in Freewill service bindings without
+// making ordinary config loading activate or require the feature.
+func (f FreewillConfig) ValidateHostBinding(agents []AgentConfig, projects []ProjectConfig) error {
+	if err := freewill.ValidateSelectionObjective(f.Objective); err != nil {
+		return fmt.Errorf("config: freewill.objective is invalid")
+	}
+	if f.Execution.Enabled && !f.Enabled {
+		return fmt.Errorf("config: freewill.execution.enabled requires freewill.enabled")
+	}
+	promise := f.PromiseConfirmation
+	if promise.Enabled {
+		if !f.Enabled || promise.OwnerID == "" || promise.OwnerID != strings.TrimSpace(promise.OwnerID) ||
+			promise.PromiseID == "" || promise.PromiseID != strings.TrimSpace(promise.PromiseID) ||
+			promise.Scope == "" || promise.Scope != strings.TrimSpace(promise.Scope) || len(promise.Scope) > 1000 ||
+			promise.Deadline == "" || promise.Deadline != strings.TrimSpace(promise.Deadline) {
+			return fmt.Errorf("config: freewill.promise_confirmation requires enabled Freewill and exact owner, promise ID, bounded scope, and deadline")
+		}
+		if _, err := time.Parse(time.RFC3339, promise.Deadline); err != nil {
+			return fmt.Errorf("config: freewill.promise_confirmation.deadline must be RFC3339")
+		}
+	} else if promise.OwnerID != "" || promise.PromiseID != "" || promise.Scope != "" || promise.Deadline != "" {
+		return fmt.Errorf("config: freewill.promise_confirmation fields require enabled: true")
+	}
+	resource := f.Execution.ResourceNegotiation
+	if resource.Enabled {
+		if !f.Enabled || !f.Execution.Enabled || strings.TrimSpace(resource.OwnerID) == "" || resource.OwnerID != strings.TrimSpace(resource.OwnerID) ||
+			resource.InitialAllowance < 1 || resource.InitialAllowance > 32 || resource.Increment < 1 || resource.Increment > 32 ||
+			resource.HardCeiling < 2 || resource.HardCeiling > 32 || resource.InitialAllowance+resource.Increment > resource.HardCeiling {
+			return fmt.Errorf("config: freewill.execution.resource_negotiation requires execution, an exact synthetic owner, and 1 <= initial + increment <= hard ceiling <= 32")
+		}
+	} else if resource.OwnerID != "" || resource.InitialAllowance != 0 || resource.Increment != 0 || resource.HardCeiling != 0 {
+		return fmt.Errorf("config: freewill.execution.resource_negotiation fields require enabled: true")
+	}
+	if f.DiaryEnabled && (!f.Enabled || strings.TrimSpace(f.DiaryOwnerID) == "") {
+		return fmt.Errorf("config: freewill.diary_enabled requires freewill.enabled and freewill.diary_owner_id")
+	}
+	if f.DiaryAnnotationsEnabled && (!f.Enabled || !f.DiaryEnabled || strings.TrimSpace(f.DiaryAnnotationsOwnerID) == "") {
+		return fmt.Errorf("config: freewill.diary_annotations_enabled requires freewill.enabled, diary_enabled, and diary_annotations_owner_id")
+	}
+	if f.DiaryAnnotationsEnabled && (f.DiaryAnnotationsOwnerID != strings.TrimSpace(f.DiaryAnnotationsOwnerID) || f.DiaryAnnotationsOwnerID != f.DiaryOwnerID) {
+		return fmt.Errorf("config: freewill.diary_annotations_owner_id must exactly match diary_owner_id")
+	}
+	if f.TaskAppraisalEnabled && (!f.Enabled || strings.TrimSpace(f.TaskAppraisalOwnerID) == "") {
+		return fmt.Errorf("config: freewill.task_appraisal_enabled requires freewill.enabled and freewill.task_appraisal_owner_id")
+	}
+	if f.TaskAppraisalEnabled && f.TaskAppraisalOwnerID != strings.TrimSpace(f.TaskAppraisalOwnerID) {
+		return fmt.Errorf("config: freewill.task_appraisal_owner_id must not contain surrounding whitespace")
+	}
+	surprise := f.TaskSurprise
+	if surprise.Enabled {
+		if !f.Enabled || !f.TaskAppraisalEnabled || strings.TrimSpace(f.TaskAppraisalOwnerID) == "" {
+			return fmt.Errorf("config: freewill.task_surprise.enabled requires Freewill, task appraisal, and task_appraisal_owner_id")
+		}
+		if !strings.HasPrefix(surprise.ProjectActionID, "project:roadmap:") || surprise.ProjectActionID != strings.TrimSpace(surprise.ProjectActionID) || len(surprise.ProjectActionID) > 128 ||
+			surprise.SourceID != "project:readme" || !isSHA256Hex(surprise.SourceRevisionSHA256) || strings.ToLower(surprise.SourceRevisionSHA256) != surprise.SourceRevisionSHA256 ||
+			(surprise.ExpectedOutcome != FreewillTaskSurpriseCompleted && surprise.ExpectedOutcome != FreewillTaskSurpriseNotCompleted) {
+			return fmt.Errorf("config: freewill.task_surprise requires one exact roadmap action, project:readme SHA-256 revision, and typed expected outcome")
+		}
+	} else if surprise.ContradictionAuditEnabled || surprise.ProjectActionID != "" || surprise.SourceID != "" || surprise.SourceRevisionSHA256 != "" || surprise.ExpectedOutcome != "" {
+		return fmt.Errorf("config: freewill.task_surprise fields require enabled: true")
+	}
+	if f.TaskReflectionEnabled && (!f.Enabled || !f.TaskAppraisalEnabled || strings.TrimSpace(f.TaskReflectionOwnerID) == "") {
+		return fmt.Errorf("config: freewill.task_reflection_enabled requires freewill.enabled, task_appraisal_enabled, and task_reflection_owner_id")
+	}
+	if f.TaskReflectionEnabled && (f.TaskReflectionOwnerID != strings.TrimSpace(f.TaskReflectionOwnerID) || f.TaskReflectionOwnerID != f.TaskAppraisalOwnerID) {
+		return fmt.Errorf("config: freewill.task_reflection_owner_id must exactly match task_appraisal_owner_id")
+	}
+	if f.PreferenceHypothesisEnabled && (!f.Enabled || !f.TaskAppraisalEnabled || strings.TrimSpace(f.PreferenceHypothesisOwnerID) == "" || len(f.PreferenceHypothesisTaskIDs) != 2) {
+		return fmt.Errorf("config: freewill.preference_hypothesis_enabled requires freewill.enabled, task_appraisal_enabled, preference_hypothesis_owner_id, and exactly two preference_hypothesis_task_ids")
+	}
+	if f.PreferenceHypothesisEnabled && (f.PreferenceHypothesisOwnerID != strings.TrimSpace(f.PreferenceHypothesisOwnerID) || f.PreferenceHypothesisOwnerID != f.TaskAppraisalOwnerID) {
+		return fmt.Errorf("config: freewill.preference_hypothesis_owner_id must exactly match task_appraisal_owner_id")
+	}
+	const maxPreferenceRetentionSeconds = 10 * 365 * 24 * 60 * 60
+	if f.PreferenceHypothesisRetentionSeconds < 0 || f.PreferenceHypothesisRetentionSeconds > maxPreferenceRetentionSeconds {
+		return fmt.Errorf("config: freewill.preference_hypothesis_retention_seconds must be zero or at most ten years")
+	}
+	if f.PreferenceHypothesisRetentionSeconds > 0 && !f.PreferenceHypothesisEnabled {
+		return fmt.Errorf("config: freewill.preference_hypothesis_retention_seconds requires preference_hypothesis_enabled")
+	}
+	if f.PreferenceInfluenceEnabled && (!f.Enabled || !f.PreferenceHypothesisEnabled || strings.TrimSpace(f.PreferenceInfluenceOwnerID) == "") {
+		return fmt.Errorf("config: freewill.preference_influence_enabled requires freewill.enabled, preference_hypothesis_enabled, and preference_influence_owner_id")
+	}
+	if f.PreferenceInfluenceEnabled && (f.PreferenceInfluenceOwnerID != strings.TrimSpace(f.PreferenceInfluenceOwnerID) || f.PreferenceInfluenceOwnerID != f.PreferenceHypothesisOwnerID) {
+		return fmt.Errorf("config: freewill.preference_influence_owner_id must exactly match preference_hypothesis_owner_id")
+	}
+	if f.PreferenceHypothesisEnabled {
+		left, right := f.PreferenceHypothesisTaskIDs[0], f.PreferenceHypothesisTaskIDs[1]
+		if strings.TrimSpace(left) == "" || strings.TrimSpace(right) == "" || left != strings.TrimSpace(left) || right != strings.TrimSpace(right) || left == right {
+			return fmt.Errorf("config: freewill.preference_hypothesis_task_ids must contain two distinct non-empty exact task IDs")
+		}
+	}
+	if f.GoalProposalEnabled && (!f.Enabled || !f.TaskAppraisalEnabled || strings.TrimSpace(f.GoalProposalOwnerID) == "") {
+		return fmt.Errorf("config: freewill.goal_proposal_enabled requires freewill.enabled, task_appraisal_enabled, and goal_proposal_owner_id")
+	}
+	if f.GoalProposalEnabled && (f.GoalProposalOwnerID != strings.TrimSpace(f.GoalProposalOwnerID) || f.GoalProposalOwnerID != f.TaskAppraisalOwnerID) {
+		return fmt.Errorf("config: freewill.goal_proposal_owner_id must exactly match task_appraisal_owner_id")
+	}
+	if f.StrategyExperimentEnabled && (!f.Enabled || !f.TaskAppraisalEnabled || strings.TrimSpace(f.StrategyExperimentOwnerID) == "" || len(f.StrategyExperimentIDs) != 2 || len(f.StrategyExperimentVersions) != 2 || len(f.StrategyExperimentPatchSHA256) != 2) {
+		return fmt.Errorf("config: freewill.strategy_experiment_enabled requires owner-scoped receipts and exactly two fixed strategy IDs, versions, and patch digests")
+	}
+	if f.StrategyExperimentEnabled {
+		if f.StrategyExperimentOwnerID != strings.TrimSpace(f.StrategyExperimentOwnerID) || f.StrategyExperimentOwnerID != f.TaskAppraisalOwnerID {
+			return fmt.Errorf("config: freewill.strategy_experiment_owner_id must exactly match task_appraisal_owner_id")
+		}
+		for i := 0; i < 2; i++ {
+			if strings.TrimSpace(f.StrategyExperimentIDs[i]) == "" || f.StrategyExperimentIDs[i] != strings.TrimSpace(f.StrategyExperimentIDs[i]) ||
+				strings.TrimSpace(f.StrategyExperimentVersions[i]) == "" || f.StrategyExperimentVersions[i] != strings.TrimSpace(f.StrategyExperimentVersions[i]) || !isSHA256Hex(f.StrategyExperimentPatchSHA256[i]) {
+				return fmt.Errorf("config: freewill.strategy_experiment entries must be non-empty and exact")
+			}
+		}
+		if f.StrategyExperimentIDs[0] == f.StrategyExperimentIDs[1] {
+			return fmt.Errorf("config: freewill.strategy_experiment requires distinct strategy IDs")
+		}
+	}
+	variantConfigured := false
+	if f.StrategyExperimentEnabled && len(f.StrategyExperimentIDs) == 2 && len(f.StrategyExperimentVersions) == 2 && len(f.StrategyExperimentPatchSHA256) == 2 {
+		for i := 0; i < 2; i++ {
+			if f.StrategyVariantID == f.StrategyExperimentIDs[i] && f.StrategyVariantVersion == f.StrategyExperimentVersions[i] && f.StrategyVariantPatchSHA256 == f.StrategyExperimentPatchSHA256[i] {
+				variantConfigured = true
+			}
+		}
+	}
+	if (f.StrategyVariantID == "") != (f.StrategyVariantVersion == "") || (f.StrategyVariantID == "") != (f.StrategyVariantPatchSHA256 == "") || f.StrategyVariantID != strings.TrimSpace(f.StrategyVariantID) || f.StrategyVariantVersion != strings.TrimSpace(f.StrategyVariantVersion) ||
+		(f.StrategyVariantID != "" && !variantConfigured) {
+		return fmt.Errorf("config: freewill.strategy_variant must be an exact configured ID/version/patch digest triple")
+	}
+	if f.MemoryContext.Enabled {
+		if !f.Enabled || !f.DiaryEnabled || strings.TrimSpace(f.MemoryContext.OwnerID) == "" {
+			return fmt.Errorf("config: freewill.memory_context.enabled requires freewill.enabled, diary_enabled, and memory_context.owner_id")
+		}
+		if f.MemoryContext.OwnerID != strings.TrimSpace(f.MemoryContext.OwnerID) || f.DiaryOwnerID != strings.TrimSpace(f.DiaryOwnerID) {
+			return fmt.Errorf("config: freewill.memory_context owner IDs must not contain surrounding whitespace")
+		}
+		if f.MemoryContext.OwnerID != f.DiaryOwnerID {
+			return fmt.Errorf("config: freewill.memory_context.owner_id must match diary_owner_id")
+		}
+		allowed := map[string]bool{"prizm:freewill-terminal": false, "prizm:freewill-diary": false}
+		if len(f.MemoryContext.SourceAllowlist) != len(allowed) {
+			return fmt.Errorf("config: freewill.memory_context.source_allowlist must explicitly contain the terminal fact and diary sources")
+		}
+		for _, source := range f.MemoryContext.SourceAllowlist {
+			if _, ok := allowed[source]; !ok || allowed[source] {
+				return fmt.Errorf("config: freewill.memory_context.source_allowlist contains an unsupported or duplicate source")
+			}
+			allowed[source] = true
+		}
+		for _, included := range allowed {
+			if !included {
+				return fmt.Errorf("config: freewill.memory_context.source_allowlist is incomplete")
+			}
+		}
+	}
+	if !f.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(f.AgentID) == "" || strings.TrimSpace(f.ProjectID) == "" {
+		return fmt.Errorf("config: freewill.agent_id and project_id are required when enabled")
+	}
+	projectFound := false
+	for _, project := range projects {
+		if project.ID == f.ProjectID && strings.TrimSpace(project.RepoPath) != "" {
+			projectFound = true
+			break
+		}
+	}
+	if !projectFound {
+		return fmt.Errorf("config: freewill.project_id must name a configured project with a repository path")
+	}
+	var selected *AgentConfig
+	for i := range agents {
+		if agents[i].ID == f.AgentID {
+			selected = &agents[i]
+			break
+		}
+	}
+	if selected == nil {
+		return fmt.Errorf("config: freewill.agent_id must name a configured agent")
+	}
+	if strings.TrimSpace(f.Model) != "" && selected.Model != f.Model {
+		return fmt.Errorf("config: freewill.model must match the selector agent's configured model")
+	}
+	if f.Scheduling.Enabled && strings.TrimSpace(f.Scheduling.Schedule) == "" {
+		return fmt.Errorf("config: freewill.scheduling.schedule is required when scheduling is enabled")
+	}
+	if len(f.Scheduling.EventKinds) > 16 {
+		return fmt.Errorf("config: freewill.scheduling.event_kinds may contain at most 16 exact event kinds")
+	}
+	seenEventKinds := make(map[string]struct{}, len(f.Scheduling.EventKinds))
+	for _, kind := range f.Scheduling.EventKinds {
+		if !regexp.MustCompile(`^prizm(?:\.[a-z0-9_-]+)+$`).MatchString(kind) || len(kind) > 192 {
+			return fmt.Errorf("config: freewill.scheduling.event_kinds must contain exact prizm event kinds without wildcards")
+		}
+		if _, exists := seenEventKinds[kind]; exists {
+			return fmt.Errorf("config: freewill.scheduling.event_kinds must not contain duplicates")
+		}
+		seenEventKinds[kind] = struct{}{}
+	}
+	return nil
+}
+
 // MCPServerConfig declares one external MCP (Model Context Protocol) tool server.
 // Its tools are registered as mcp_<name>_<tool> and run through the same policy
 // engine as built-in tools.
@@ -106,9 +459,9 @@ type MCPServerConfig struct {
 	Enabled bool     `yaml:"enabled"` // skip when false
 }
 
-// PrismConfig holds top-level service settings.
-type PrismConfig struct {
-	// InstanceID identifies this Prism process in cross-Prism messages.
+// PrizmConfig holds top-level service settings.
+type PrizmConfig struct {
+	// InstanceID identifies this Prizm process in cross-Prizm messages.
 	InstanceID string `yaml:"instance_id"`
 
 	// NATSURL is the NATS server URL. Empty means embedded.
@@ -119,7 +472,7 @@ type PrismConfig struct {
 
 	// RunsDir is the directory where per-run artifacts and approval records are
 	// written. Relative to the working directory unless absolute. Default "runs".
-	// Kept separate from DataDir because the `prism approval`/`prism runs` CLIs
+	// Kept separate from DataDir because the `prizm approval`/`prizm runs` CLIs
 	// read this tree (default ./runs); change it here to relocate both writers.
 	RunsDir string `yaml:"runs_dir"`
 
@@ -132,6 +485,9 @@ type PrismConfig struct {
 	OllamaURL string `yaml:"ollama_url"`
 
 	// ContextTokenBudget is the max tokens for workspace context injection.
+	// TTS holds text-to-speech (Voicebox) configuration.
+	// When enabled, Prizm generates voice messages alongside text responses.
+	TTS TTSConfig `yaml:"tts"`
 	// Default: 4000. Higher = more context but less room for conversation.
 	ContextTokenBudget int `yaml:"context_token_budget"`
 
@@ -144,7 +500,7 @@ type PrismConfig struct {
 
 	// BindHost is the network interface the HTTP API, health, and dashboard
 	// servers bind to. Default "127.0.0.1" (loopback only). Setting a
-	// non-loopback host (e.g. "0.0.0.0") exposes Prism on the network and
+	// non-loopback host (e.g. "0.0.0.0") exposes Prizm on the network and
 	// requires api.auth_token (or api.auth_token_env) to be set — Validate
 	// rejects a non-loopback bind without a token.
 	BindHost string `yaml:"bind_host"`
@@ -152,10 +508,18 @@ type PrismConfig struct {
 	// LogLevel sets verbosity: debug, info, warn, error.
 	LogLevel string `yaml:"log_level"`
 
+	// Memory holds local memory store configuration (MarkdownStore).
+	Memory MemoryConfig `yaml:"memory"`
+
+	// ContextCompression configures identity context compression.
+	// When enabled, the context agent compresses SOUL.md/AGENTS.md/etc. into
+	// a ~300-token task-relevant block instead of dumping ~15KB raw.
+	ContextCompression *agent.CompressionConfig `yaml:"context_compression"`
+
 	// AllowedPaths is a list of additional directory roots the agent can access
 	// beyond the workspace root. Paths are absolute or relative to CWD.
 	// The workspace root is always implicitly allowed.
-	// Example: ["/Users/ema/projects/repos", "/tmp/prism-data"]
+	// Example: ["/Users/example/projects/repos", "/tmp/prizm-data"]
 	AllowedPaths []string `yaml:"allowed_paths"`
 
 	// ReadRoots grants recursive read/search/list access beyond the workspace root.
@@ -174,7 +538,46 @@ type PrismConfig struct {
 	// When set and loadable, it overrides the built-in 7-phase DefaultConfig.
 	// See examples/workflows/gated-loop.yaml.
 	WorkflowConfig string `yaml:"workflow_config"`
+
+	// AgentLoop controls which tool loop strategy agents use.
+	// "classic" = capped iteration loop (default), "agentic" = while-true with doom detection.
+	AgentLoop string `yaml:"agent_loop"`
+
+	// ContextMode controls how workspace context is injected into prompts.
+	// "full" (default) = all context files loaded into system prompt.
+	// "open_book" = only file summaries/index loaded; model uses read_file on demand.
+	ContextMode string `yaml:"context_mode"`
+
+	// WakeActions overrides wake-handler action settings by action key
+	// (e.g. workflow_health_check, check_prs, pr_comment_watch). Currently
+	// supported per action:
+	//   channel: "<discord-channel-id>"  — ping destination override
+	// knownActions code defaults are fallbacks only; everything user-facing
+	// should be configurable here or in the job payload.
+	WakeActions map[string]WakeActionConfig `yaml:"wake_actions"`
 }
+
+// WakeActionConfig carries per-action overrides for the wake handler.
+type WakeActionConfig struct {
+	// Channel is the Discord channel pings/results are sent to.
+	Channel string `yaml:"channel"`
+
+	// Trigger controls when the action runs:
+	//   "cron"  (default) — scheduler event only (prizm.task.scheduled)
+	//   "event"           — run-end events only (every agent run completion/failure)
+	//   "both"            — scheduled fires AND run-end events
+	// Only applies to actions that support event triggers (workflow_health_check).
+	Trigger string `yaml:"trigger"`
+}
+
+// WakeTriggerMode enumerates valid WakeActionConfig.Trigger values.
+type WakeTriggerMode string
+
+const (
+	WakeTriggerCron  WakeTriggerMode = "cron"
+	WakeTriggerEvent WakeTriggerMode = "event"
+	WakeTriggerBoth  WakeTriggerMode = "both"
+)
 
 // APIServerConfig configures HTTP API authentication and CORS.
 type APIServerConfig struct {
@@ -188,6 +591,10 @@ type APIServerConfig struct {
 	// can stay out of tracked config.
 	AuthTokenEnv string `yaml:"auth_token_env"`
 
+	// LocalDiaryPrincipalAuth enables the synthetic, header-only Freewill diary
+	// POC. Token hashes are never exposed through JSON config responses.
+	LocalDiaryPrincipalAuth LocalDiaryPrincipalAuthConfig `yaml:"local_diary_principal_auth" json:"-"`
+
 	// AllowedOrigins is the CORS origin allowlist for browser-based editors.
 	// Empty means no cross-origin requests are permitted (same-origin only).
 	// Use "*" only for trusted local development.
@@ -200,6 +607,19 @@ type APIServerConfig struct {
 	// MaxWorkspaceFileBytes caps a single workspace markdown file write via the
 	// workspace editor endpoint. Default 4194304 (4 MiB).
 	MaxWorkspaceFileBytes int64 `yaml:"max_workspace_file_bytes"`
+}
+
+// LocalDiaryPrincipalAuthConfig is default-off and valid only on an IP loopback
+// listener with the diary annotation controller configured.
+type LocalDiaryPrincipalAuthConfig struct {
+	Enabled          bool                                  `yaml:"enabled" json:"-"`
+	OwnerPrincipalID string                                `yaml:"owner_principal_id" json:"-"`
+	Credentials      []LocalDiaryPrincipalCredentialConfig `yaml:"credentials" json:"-"`
+}
+
+type LocalDiaryPrincipalCredentialConfig struct {
+	PrincipalID string `yaml:"principal_id" json:"-"`
+	TokenSHA256 string `yaml:"token_sha256" json:"-"`
 }
 
 // ResolveAuthToken returns the effective API bearer token, preferring the
@@ -272,21 +692,21 @@ func IsLoopbackHost(host string) bool {
 }
 
 // BindAddr returns the host:port listen address for a server, defaulting the
-// host to loopback when prism.bind_host is unset.
+// host to loopback when prizm.bind_host is unset.
 func (c *Config) BindAddr(port int) string {
-	host := c.Prism.BindHost
+	host := c.Prizm.BindHost
 	if strings.TrimSpace(host) == "" {
 		host = "127.0.0.1"
 	}
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-// BridgeConfig configures signed cross-Prism NATS subjects.
+// BridgeConfig configures signed cross-Prizm NATS subjects.
 type BridgeConfig struct {
-	// Enabled controls whether the cross-Prism protocol listener starts.
+	// Enabled controls whether the cross-Prizm protocol listener starts.
 	Enabled bool `yaml:"enabled"`
 
-	// Mode documents the topology. "shared_nats" means both Prisms use the same broker.
+	// Mode documents the topology. "shared_nats" means both Prizms use the same broker.
 	Mode string `yaml:"mode"`
 
 	// AllowedSubjects is the explicit protocol subject allowlist.
@@ -299,8 +719,8 @@ type BridgeConfig struct {
 	// shared or production environments so the secret stays out of tracked config.
 	Secret string `yaml:"secret"`
 
-	// LeaderInstance is the Prism instance currently allowed to coordinate a
-	// cross-Prism thread. It is configurable so leadership can move between
+	// LeaderInstance is the Prizm instance currently allowed to coordinate a
+	// cross-Prizm thread. It is configurable so leadership can move between
 	// environments without changing code.
 	LeaderInstance string `yaml:"leader_instance"`
 
@@ -312,14 +732,14 @@ type BridgeConfig struct {
 	// task needs human input.
 	MaxClarificationRounds int `yaml:"max_clarification_rounds"`
 
-	// TargetProfiles define addressable cross-Prism destinations for commands.
+	// TargetProfiles define addressable cross-Prizm destinations for commands.
 	TargetProfiles []BridgeTargetProfile `yaml:"target_profiles"`
 
 	// Factory configures optional Roblox Factory task handoff for task_request messages.
 	Factory FactoryBridgeConfig `yaml:"factory"`
 }
 
-// BridgeTargetProfile maps a human command target to a Prism instance and adapter.
+// BridgeTargetProfile maps a human command target to a Prizm instance and adapter.
 type BridgeTargetProfile struct {
 	Name         string   `yaml:"name"`
 	InstanceID   string   `yaml:"instance_id"`
@@ -420,13 +840,13 @@ type FactoryBridgeConfig struct {
 	UIGenerationDryRun bool   `yaml:"ui_generation_dry_run"`
 }
 
-// AgentConfig defines a single agent in prism.yaml.
+// AgentConfig defines a single agent in prizm.yaml.
 //
 // ID becomes the event namespace prefix. If omitted, auto-generated
-// as prism1, prism2, etc. No hardcoded names except "prism" for system.
+// as prizm1, prizm2, etc. No hardcoded names except "prizm" for system.
 type AgentConfig struct {
 	// ID is the agent's unique identifier and event namespace prefix.
-	// If omitted, auto-generated as prism1, prism2, etc.
+	// If omitted, auto-generated as prizm1, prizm2, etc.
 	ID string `yaml:"id"`
 
 	// Role describes what this agent does: lead, coder, researcher, etc.
@@ -437,6 +857,9 @@ type AgentConfig struct {
 
 	// Model is the model identifier: glm-5.1:cloud, gpt-4o, etc.
 	Model string `yaml:"model"`
+
+	// ReasoningEffort optionally selects a model-supported named thinking level.
+	ReasoningEffort string `yaml:"reasoning_effort,omitempty"`
 
 	// Fallbacks are attempted in order after the primary model fails. Each
 	// fallback names its provider explicitly so a model ID never silently routes
@@ -456,14 +879,22 @@ type AgentConfig struct {
 	// Capabilities lists what this agent can do.
 	Capabilities []string `yaml:"capabilities"`
 
+	// AgentLoop overrides the global agent_loop setting for this agent.
+	// Values: "classic" (default), "agentic". Empty means use global setting.
+	AgentLoop string `yaml:"agent_loop"`
+
+	// ContextMode overrides the global context_mode setting for this agent.
+	// Values: "full" (default), "open_book". Empty means use global setting.
+	ContextMode string `yaml:"context_mode"`
+
 	// Subscriptions lists NATS subjects this agent subscribes to
 	// for receiving delegated tasks and results.
 	// e.g., "mango.task.created" — Mango receives tasks from Lumi.
 	Subscriptions []string `yaml:"subscriptions"`
 
 	// ListenToAgents lists bot user IDs that this agent should respond to.
-	// By default, Prism ignores messages from other bots. Adding a bot ID here
-	// tells Prism to treat messages from that bot as agent-to-agent communication.
+	// By default, Prizm ignores messages from other bots. Adding a bot ID here
+	// tells Prizm to treat messages from that bot as agent-to-agent communication.
 	// The message is processed with a modified prompt that frames it as peer input.
 	ListenToAgents []string `yaml:"listen_to_agents"`
 
@@ -479,6 +910,18 @@ type AgentConfig struct {
 	// must opt in explicitly, since this is a new network-reachable surface
 	// that lets any caller with API access trigger a real (billed) LLM call.
 	InvocableViaAPI bool `yaml:"invocable_via_api"`
+
+	// FirstClassTools gives the agent direct tool access without per-call
+	// policy evaluation. When true, the agent's system prompt includes tool
+	// descriptions as first-class capabilities (like OpenClaw) and tool calls
+	// execute directly without going through the policy gate loop.
+	// This is intended for trusted agents in free mode — the policy engine
+	// still applies in gated mode. Use this for agents that need fluid, low-latency
+	// tool access (reading files, running commands, searching memory) without
+	// the overhead of the tool-loop + policy evaluation cycle.
+	// Requires: the agent must be in a channel with mode: free or be triggered
+	// by an autonomous action (auto_patch, project_work, etc.).
+	FirstClassTools bool `yaml:"first_class_tools"`
 }
 
 // ModelFallback describes one ordered provider/model fallback for an agent.
@@ -499,6 +942,24 @@ type ProjectConfig struct {
 	// StateFile is an optional project state file the agent reads for task
 	// assignment (e.g. "PROJECT_STATE.md"). Relative to RepoPath if not absolute.
 	StateFile string `yaml:"state_file"`
+
+	// FreewillContextFiles optionally limits Freewill's project context to this
+	// exact allowlist of clean, tracked, non-ignored relative files. When empty,
+	// the legacy bounded README/manifest/state projection remains in effect.
+	FreewillContextFiles []string `yaml:"freewill_context_files,omitempty"`
+	// FreewillContextSections optionally selects exact Markdown heading sections
+	// from the listed files. Keys must also appear in FreewillContextFiles.
+	FreewillContextSections map[string]string `yaml:"freewill_context_sections,omitempty"`
+
+	// These fields explicitly authorize remote Freewill context egress only for
+	// the exact project identity and repository path. Empty means denied.
+	FreewillRemoteContextProjectID string `yaml:"freewill_remote_context_project_id,omitempty"`
+	FreewillRemoteContextRepoPath  string `yaml:"freewill_remote_context_repo_path,omitempty"`
+
+	// These exact project and repository bindings explicitly opt in to local
+	// capture of host-validated Freewill terminal outcomes. Empty means off.
+	FreewillTerminalFactsProjectID string `yaml:"freewill_terminal_facts_project_id,omitempty"`
+	FreewillTerminalFactsRepoPath  string `yaml:"freewill_terminal_facts_repo_path,omitempty"`
 
 	// DefaultBranch names the project's main branch. Enforced by
 	// GitCommitTool and GitPushTool (internal/tool/git.go): those mutation
@@ -532,7 +993,7 @@ type ProjectConfig struct {
 	Orchestrator string `yaml:"orchestrator"`
 
 	// WorktreeIsolation runs each gated loop in its own git worktree under
-	// <repo>/.prism/worktrees/<run-id> on a fresh prism/<run-id> branch (V56).
+	// <repo>/.prizm/worktrees/<run-id> on a fresh prizm/<run-id> branch (V56).
 	// Parallel runs on the same repo cannot collide, and the main worktree is
 	// never touched. Default false (runs share the main worktree, isolated by
 	// feature branch only).
@@ -607,7 +1068,7 @@ type SchedulerJobConfig struct {
 	Schedule string `yaml:"schedule"`
 
 	// Event is the NATS subject to publish when the job fires.
-	// Example: "prism.task.scheduled"
+	// Example: "prizm.task.scheduled"
 	Event string `yaml:"event"`
 
 	// Payload is the JSON payload for the event.
@@ -652,6 +1113,9 @@ type ChannelRole struct {
 	// "social" = warm, conversational, present
 	// When empty, uses the agent's conversation_postfix.
 	Personality string `yaml:"personality,omitempty"`
+	// TTS enables voice messages in this channel. Overrides global TTS setting.
+	// When true and global TTS is enabled, responses are also sent as voice messages.
+	TTS bool `yaml:"tts,omitempty"`
 
 	// Context is structured channel context that replaces state_actions.inject.
 	// It provides rich context about where the agent is, who it's talking to,
@@ -677,7 +1141,7 @@ var personalityDirectives = map[string]string{
 // PersonalityDirective returns the prompt instruction for a ChannelRole's
 // Personality value, or "" if personality is empty or not recognized. An
 // unrecognized value is treated as no directive rather than an error, so a
-// typo in prism.yaml degrades to today's silent-no-op behavior instead of
+// typo in prizm.yaml degrades to today's silent-no-op behavior instead of
 // failing config load.
 func PersonalityDirective(personality string) string {
 	return personalityDirectives[personality]
@@ -695,7 +1159,7 @@ type ChannelConfig struct {
 	Channels []string `yaml:"channels"`
 }
 
-// UserConfig maps channel-specific user IDs to one durable Prism owner ID.
+// UserConfig maps channel-specific user IDs to one durable Prizm owner ID.
 type UserConfig struct {
 	ID          string              `yaml:"id"`
 	DisplayName string              `yaml:"display_name"`
@@ -705,7 +1169,7 @@ type UserConfig struct {
 
 // ResolveOwnerID maps an external channel user ID to a stable owner ID.
 // If no alias matches, the configured default owner is used. If no default is
-// configured, Prism falls back to the external ID to avoid cross-user leakage.
+// configured, Prizm falls back to the external ID to avoid cross-user leakage.
 func (c *Config) ResolveOwnerID(channelType, externalID string) string {
 	if c == nil {
 		return externalID
@@ -877,15 +1341,61 @@ type RemembranceConfig struct {
 	TimeoutSeconds int `yaml:"timeout_seconds"`
 }
 
+// MemoryConfig configures the local memory store (Phase 1: MarkdownStore).
+type MemoryConfig struct {
+	// StoreType is "markdown" (Phase 1) or "sqlite" (Phase 2, future).
+	StoreType string `yaml:"store_type"`
+
+	// StorePath is the path to the memory directory, relative to workspace root.
+	StorePath string `yaml:"store_path"`
+
+	// GateModel is the primary Ollama model for gate decisions.
+	GateModel string `yaml:"gate_model"`
+
+	// ExtractModel is the primary Ollama model for memory extraction.
+	ExtractModel string `yaml:"extract_model"`
+
+	// ModelFallbackChain is the ordered list of models to try for gate/extract.
+	ModelFallbackChain []string `yaml:"model_fallback_chain"`
+
+	// OllamaURL is the Ollama API endpoint.
+	OllamaURL string `yaml:"ollama_url"`
+
+	// AutoCapture controls whether conversation turns are automatically gated.
+	AutoCapture bool `yaml:"auto_capture"`
+
+	// MinImportance is the gate threshold (0.0-1.0).
+	MinImportance float64 `yaml:"min_importance"`
+
+	// MaxMemoriesPerTurn limits extraction from a single turn.
+	MaxMemoriesPerTurn int `yaml:"max_memories_per_turn"`
+
+	// Embedding config for semantic search.
+	EmbeddingEnabled          bool   `yaml:"embedding_enabled"`
+	EmbeddingModel            string `yaml:"embedding_model"`
+	EmbeddingURL              string `yaml:"embedding_url"`
+	EmbeddingDimensions       int    `yaml:"embedding_dimensions"`
+	EmbeddingIndexPath        string `yaml:"embedding_index_path"`
+	EmbeddingReindexOnStartup bool   `yaml:"embedding_reindex_on_startup"`
+
+	// RecallSync controls whether to push memories to Recall after local storage.
+	RecallSync string `yaml:"recall_sync"` // "async" or "off"
+
+	// QueryPlanner controls the model-driven keyword extraction for memory search.
+	QueryPlannerEnabled  bool   `yaml:"query_planner_enabled"`
+	QueryPlannerModel    string `yaml:"query_planner_model"`
+	QueryPlannerTimeoutS int    `yaml:"query_planner_timeout_s"`
+}
+
 // DefaultConfig returns a Config with sensible defaults.
 func DefaultConfig() *Config {
 	return &Config{
-		Prism: PrismConfig{
-			InstanceID:         "prism",
+		Prizm: PrizmConfig{
+			InstanceID:         "prizm",
 			NATSURL:            "",
 			Port:               8321,
 			BindHost:           "127.0.0.1",
-			DataDir:            filepath.Join(os.Getenv("HOME"), ".prism", "data"),
+			DataDir:            filepath.Join(os.Getenv("HOME"), ".prizm", "data"),
 			RunsDir:            "runs",
 			OllamaURL:          "http://localhost:11434",
 			LogLevel:           "info",
@@ -916,21 +1426,33 @@ func DefaultConfig() *Config {
 			URL:            "http://localhost:18790",
 			TimeoutSeconds: 60,
 		},
+		Memory: MemoryConfig{
+			StoreType:          "markdown",
+			StorePath:          "memory",
+			GateModel:          "nemotron-3-nano:4b",
+			ExtractModel:       "nemotron-3-nano:4b",
+			ModelFallbackChain: []string{"nemotron-3-nano:4b"}, // qwen3.5:4b retired from Ollama registry 12/3 (health check caught 404s)
+			OllamaURL:          "http://localhost:11434",
+			AutoCapture:        true,
+			MinImportance:      0.5,
+			MaxMemoriesPerTurn: 3,
+			RecallSync:         "async",
+		},
 		Bridge: BridgeConfig{
 			Enabled: false,
 			Mode:    "shared_nats",
 			AllowedSubjects: []string{
-				"prism.cross.context_sync",
-				"prism.cross.task_request",
-				"prism.cross.status_request",
-				"prism.cross.validation_request",
-				"prism.cross.task_response",
-				"prism.cross.task_accept",
-				"prism.cross.task_reject",
-				"prism.cross.clarification",
-				"prism.cross.task_progress",
-				"prism.cross.task_result",
-				"prism.cross.task_cancel",
+				"prizm.cross.context_sync",
+				"prizm.cross.task_request",
+				"prizm.cross.status_request",
+				"prizm.cross.validation_request",
+				"prizm.cross.task_response",
+				"prizm.cross.task_accept",
+				"prizm.cross.task_reject",
+				"prizm.cross.clarification",
+				"prizm.cross.task_progress",
+				"prizm.cross.task_result",
+				"prizm.cross.task_cancel",
 			},
 			LeaderInstance:         "lumi-ceo",
 			ConfidenceThreshold:    0.75,
@@ -968,7 +1490,7 @@ func DefaultConfig() *Config {
 					},
 				},
 			},
-			SecretEnv: "PRISM_BRIDGE_SECRET",
+			SecretEnv: "PRIZM_BRIDGE_SECRET",
 			Factory: FactoryBridgeConfig{
 				Enabled:            false,
 				Root:               `D:\_projects_\roblox-factory`,
@@ -1001,13 +1523,18 @@ func DefaultConfig() *Config {
 			ValidationProfiles:   []string{"go_test_all"},
 			WorkerOrder:          []string{"codex", "local_agent"},
 			LocalAgent:           "forge",
-			WorktreeRoot:         filepath.Join(".prism", "worktrees"),
+			WorktreeRoot:         filepath.Join(".prizm", "worktrees"),
 		},
 		FactoryMonitor: FactoryMonitorConfig{
 			Enabled:           false,
 			Root:              `D:\_projects_\roblox-factory`,
 			PollSeconds:       30,
 			StuckAfterMinutes: 30,
+		},
+		Freewill: FreewillConfig{
+			Enabled:    false,
+			PolicyDir:  "policies",
+			Scheduling: FreewillSchedulingConfig{Enabled: false},
 		},
 		Shell: ShellConfig{
 			Defaults: ShellDefaults{
@@ -1029,15 +1556,38 @@ func DefaultConfig() *Config {
 
 // Validate checks that the configuration is valid.
 func (c *Config) Validate() error {
+	validationProfiles := validation.NewEmptyRegistry()
+	for _, profile := range c.ValidationProfiles {
+		if err := validationProfiles.Register(profile); err != nil {
+			return fmt.Errorf("config: invalid validation profile: %w", err)
+		}
+	}
 	// Validate agents
 	seenIDs := make(map[string]bool)
 	autoGenCounter := 0
+
+	// Validate global context_mode and agent_loop
+	validContextModes := map[string]bool{"full": true, "open_book": true}
+	if c.Prizm.ContextMode != "" && !validContextModes[c.Prizm.ContextMode] {
+		return fmt.Errorf("config: prizm.context_mode must be \"full\" or \"open_book\", got %q", c.Prizm.ContextMode)
+	}
+	validAgentLoops := map[string]bool{"classic": true, "agentic": true}
+	if c.Prizm.AgentLoop != "" && !validAgentLoops[c.Prizm.AgentLoop] {
+		return fmt.Errorf("config: prizm.agent_loop must be \"classic\" or \"agentic\", got %q", c.Prizm.AgentLoop)
+	}
 
 	for i, a := range c.Agents {
 		id := a.ID
 		if id == "" {
 			autoGenCounter++
-			id = fmt.Sprintf("prism%d", autoGenCounter)
+			id = fmt.Sprintf("prizm%d", autoGenCounter)
+		}
+
+		if a.ContextMode != "" && !validContextModes[a.ContextMode] {
+			return fmt.Errorf("config: agent[%d] %q context_mode must be \"full\" or \"open_book\", got %q", i, id, a.ContextMode)
+		}
+		if a.AgentLoop != "" && !validAgentLoops[a.AgentLoop] {
+			return fmt.Errorf("config: agent[%d] %q agent_loop must be \"classic\" or \"agentic\", got %q", i, id, a.AgentLoop)
 		}
 
 		// Agent ID must be alphanumeric + hyphens (same rule as agent.Agent.Validate)
@@ -1067,6 +1617,11 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("config: agent[%d] %q fallback[%d] duplicates a prior target", i, id, j)
 			}
 			seenTargets[key] = true
+		}
+	}
+	if c.Freewill.Enabled {
+		if strings.TrimSpace(c.Freewill.PolicyDir) == "" {
+			c.Freewill.PolicyDir = "policies"
 		}
 	}
 
@@ -1123,14 +1678,14 @@ func (c *Config) Validate() error {
 	if c.Sessions.VerbatimRecentMessages < 0 {
 		return fmt.Errorf("config: verbatim_recent_messages must be >= 0")
 	}
-	if c.Prism.LLMTimeoutSeconds < 0 {
+	if c.Prizm.LLMTimeoutSeconds < 0 {
 		return fmt.Errorf("config: llm_timeout_seconds must be >= 0")
 	}
 	if c.Remembrance.TimeoutSeconds < 0 {
 		return fmt.Errorf("config: remembrance.timeout_seconds must be >= 0")
 	}
-	if c.Prism.RunsDir == "" {
-		c.Prism.RunsDir = "runs"
+	if c.Prizm.RunsDir == "" {
+		c.Prizm.RunsDir = "runs"
 	}
 	// API request-body caps: default when unset, reject negatives.
 	if c.API.MaxRequestBytes == 0 {
@@ -1174,10 +1729,13 @@ func (c *Config) Validate() error {
 		if p.TokenBudget < -1 {
 			return fmt.Errorf("config: projects[%d].token_budget must be -1 (unlimited), 0 (workflow/default), or a positive cap", i)
 		}
+		if len(p.FreewillContextSections) > 0 && len(p.FreewillContextFiles) == 0 {
+			return fmt.Errorf("config: projects[%d].freewill_context_sections requires freewill_context_files", i)
+		}
 	}
 	if c.Codex.Enabled {
 		if c.Codex.Workspace == "" {
-			c.Codex.Workspace = c.Prism.Workspace
+			c.Codex.Workspace = c.Prizm.Workspace
 		}
 		if c.Codex.Workspace == "" {
 			c.Codex.Workspace = "."
@@ -1223,7 +1781,7 @@ func (c *Config) Validate() error {
 		c.Autopatch.WorkerOrder = []string{"codex", "local_agent"}
 	}
 	if c.Autopatch.WorktreeRoot == "" {
-		c.Autopatch.WorktreeRoot = filepath.Join(".prism", "worktrees")
+		c.Autopatch.WorktreeRoot = filepath.Join(".prizm", "worktrees")
 	}
 	if c.Autopatch.Enabled {
 		if c.Autopatch.Mode != "propose" && c.Autopatch.Mode != "pr" {
@@ -1258,12 +1816,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("config: factory_monitor.stuck_after_minutes must be >= 1")
 		}
 	}
-	if c.Prism.InstanceID != "" && !isValidAgentID(c.Prism.InstanceID) {
-		return fmt.Errorf("config: prism.instance_id %q must be alphanumeric + hyphens only", c.Prism.InstanceID)
+	if c.Prizm.InstanceID != "" && !isValidAgentID(c.Prizm.InstanceID) {
+		return fmt.Errorf("config: prizm.instance_id %q must be alphanumeric + hyphens only", c.Prizm.InstanceID)
 	}
 	if c.Bridge.Enabled {
-		if c.Prism.InstanceID == "" {
-			return fmt.Errorf("config: prism.instance_id is required when bridge is enabled")
+		if c.Prizm.InstanceID == "" {
+			return fmt.Errorf("config: prizm.instance_id is required when bridge is enabled")
 		}
 		if c.Bridge.SecretEnv == "" && c.Bridge.Secret == "" {
 			return fmt.Errorf("config: bridge.secret_env or bridge.secret is required when bridge is enabled")
@@ -1313,8 +1871,8 @@ func (c *Config) Validate() error {
 	// Network exposure: binding to a non-loopback interface without a bearer
 	// token would expose unauthenticated state-changing endpoints (approvals,
 	// editor save) to the network. Fail closed.
-	if !IsLoopbackHost(c.Prism.BindHost) && c.API.ResolveAuthToken() == "" {
-		return fmt.Errorf("config: prism.bind_host %q is not loopback; set api.auth_token or api.auth_token_env to expose the API on the network", c.Prism.BindHost)
+	if !IsLoopbackHost(c.Prizm.BindHost) && c.API.ResolveAuthToken() == "" {
+		return fmt.Errorf("config: prizm.bind_host %q is not loopback; set api.auth_token or api.auth_token_env to expose the API on the network", c.Prizm.BindHost)
 	}
 
 	return nil
@@ -1329,7 +1887,7 @@ func (c *Config) ResolveAndValidate() error {
 	for i := range c.Agents {
 		if c.Agents[i].ID == "" {
 			autoGenCounter++
-			c.Agents[i].ID = fmt.Sprintf("prism%d", autoGenCounter)
+			c.Agents[i].ID = fmt.Sprintf("prizm%d", autoGenCounter)
 		}
 	}
 
@@ -1352,7 +1910,7 @@ func (c *Config) PrimaryAgent() *AgentConfig {
 	return nil
 }
 
-// LoadConfig reads a prism.yaml file and returns the parsed Config.
+// LoadConfig reads a prizm.yaml file and returns the parsed Config.
 func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -1388,9 +1946,9 @@ func (c *Config) ResolveEnv() {
 	c.Codex.Workspace = os.ExpandEnv(c.Codex.Workspace)
 	c.ClaudeCode.Executable = os.ExpandEnv(c.ClaudeCode.Executable)
 	c.FactoryMonitor.Root = os.ExpandEnv(c.FactoryMonitor.Root)
-	expandList(c.Prism.AllowedPaths)
-	expandList(c.Prism.ReadRoots)
-	expandList(c.Prism.WriteRoots)
+	expandList(c.Prizm.AllowedPaths)
+	expandList(c.Prizm.ReadRoots)
+	expandList(c.Prizm.WriteRoots)
 }
 
 // EffectiveReadRoots returns configured recursive read roots. New read_roots
@@ -1399,10 +1957,10 @@ func (c *Config) EffectiveReadRoots() []string {
 	if c == nil {
 		return nil
 	}
-	if len(c.Prism.ReadRoots) > 0 {
-		return append([]string(nil), c.Prism.ReadRoots...)
+	if len(c.Prizm.ReadRoots) > 0 {
+		return append([]string(nil), c.Prizm.ReadRoots...)
 	}
-	return append([]string(nil), c.Prism.AllowedPaths...)
+	return append([]string(nil), c.Prizm.AllowedPaths...)
 }
 
 // EffectiveWriteRoots returns configured recursive approval-gated write roots.
@@ -1411,10 +1969,10 @@ func (c *Config) EffectiveWriteRoots() []string {
 	if c == nil {
 		return nil
 	}
-	if len(c.Prism.WriteRoots) > 0 {
-		return append([]string(nil), c.Prism.WriteRoots...)
+	if len(c.Prizm.WriteRoots) > 0 {
+		return append([]string(nil), c.Prizm.WriteRoots...)
 	}
-	return append([]string(nil), c.Prism.AllowedPaths...)
+	return append([]string(nil), c.Prizm.AllowedPaths...)
 }
 
 func expandList(values []string) {
@@ -1427,6 +1985,10 @@ func expandList(values []string) {
 // This matches agent.Agent's naming rule and prevents ambiguity in event namespaces.
 var agentIDPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
+var sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func isSHA256Hex(value string) bool { return sha256HexPattern.MatchString(value) }
+
 func isValidAgentID(id string) bool {
 	return agentIDPattern.MatchString(id)
 }
@@ -1436,15 +1998,16 @@ func boolPtr(v bool) *bool {
 }
 
 // RegisterAgents adds all configured agents to the given registry.
-// Auto-generated IDs (prism1, prism2, etc.) are already resolved.
+// Auto-generated IDs (prizm1, prizm2, etc.) are already resolved.
 func (c *Config) RegisterAgents(registry *agent.Registry) error {
 	for _, agentCfg := range c.Agents {
 		a := &agent.Agent{
-			Name:         agentCfg.ID,
-			Role:         agentCfg.Role,
-			Version:      "1.0.0",
-			ProviderName: agentCfg.Provider,
-			Model:        agentCfg.Model,
+			Name:            agentCfg.ID,
+			Role:            agentCfg.Role,
+			Version:         "1.0.0",
+			ProviderName:    agentCfg.Provider,
+			Model:           agentCfg.Model,
+			ReasoningEffort: agentCfg.ReasoningEffort,
 		}
 		// If no capabilities are specified, add a default based on role
 		if len(agentCfg.Capabilities) == 0 {
@@ -1464,4 +2027,13 @@ func (c *Config) RegisterAgents(registry *agent.Registry) error {
 		}
 	}
 	return nil
+}
+
+// TTSConfig holds Voicebox text-to-speech settings.
+type TTSConfig struct {
+	Enabled     bool   `yaml:"enabled"`
+	ProfileID   string `yaml:"profile_id"`
+	Engine      string `yaml:"engine"`
+	VoiceboxURL string `yaml:"voicebox_url"`
+	MaxChars    int    `yaml:"max_chars"`
 }

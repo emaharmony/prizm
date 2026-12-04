@@ -3,7 +3,7 @@ package agent
 import (
 	"testing"
 
-	"github.com/emaharmony/prism/internal/tool"
+	"github.com/emaharmony/prizm/internal/tool"
 )
 
 func TestParseFinalResponse(t *testing.T) {
@@ -151,8 +151,8 @@ func containsStr(s, sub string) bool {
 	return false
 }
 func TestParseAgentOutputWithFallbackEmbeddedToolRequest(t *testing.T) {
-	// This is the exact pattern Prism produces: natural language + embedded JSON
-	input := `Let me start by staging the files. I'll also add the backward-compatible aliases. {"type":"tool_request","tool":"git_add","input":{"path":"/Users/ema/projects/repos/BassBook/apps/web/src/app/globals.css"}}`
+	// This is the exact pattern Prizm produces: natural language + embedded JSON
+	input := `Let me start by staging the files. I'll also add the backward-compatible aliases. {"type":"tool_request","tool":"git_add","input":{"path":"/Users/example/projects/repos/myproject/apps/web/src/app/main.css"}}`
 	resp := ParseAgentOutputWithFallback(input)
 
 	if resp.Type != ResponseToolRequest {
@@ -193,5 +193,49 @@ func TestParseAgentOutputWithFallbackPlainText(t *testing.T) {
 
 	if resp.Type != ResponseFinal {
 		t.Errorf("expected type 'final' for plain text, got %s", resp.Type)
+	}
+}
+
+func TestParseAgentOutputStripsPrivateReasoningCanary(t *testing.T) {
+	resp := ParseAgentOutput(`<ThInK>PRIVATE_CANARY</tHiNk>{"type":"final","content":"Public answer."}`)
+	if resp.Content != "Public answer." {
+		t.Fatalf("unexpected public content: %q", resp.Content)
+	}
+}
+
+func TestParseAgentOutputRejectsUnterminatedLeadingThink(t *testing.T) {
+	resp := ParseAgentOutput("<think>PRIVATE_CANARY")
+	if resp.Content != noPublicAnswer {
+		t.Fatalf("expected safe failure, got %q", resp.Content)
+	}
+}
+
+func TestParseAgentOutputRejectsUnterminatedNonLeadingThink(t *testing.T) {
+	resp := ParseAgentOutput("Public preamble. <think>PRIVATE_CANARY")
+	if resp.Content != noPublicAnswer {
+		t.Fatalf("expected safe failure, got %q", resp.Content)
+	}
+}
+
+func TestParseAgentOutputDoesNotRewriteToolArguments(t *testing.T) {
+	input := `{"type":"tool_request","tool":"write_file","input":{"content":"<think>literal source</think>"}}`
+	resp := ParseAgentOutput(input)
+	if resp.Type != ResponseToolRequest || resp.ToolInput["content"] != "<think>literal source</think>" {
+		t.Fatalf("tool content was rewritten: %#v", resp)
+	}
+}
+
+func TestParseAgentOutputUnknownJSONFailsClosed(t *testing.T) {
+	resp := ParseAgentOutput(`{"type":"unknown","private":"PRIVATE_CANARY"}`)
+	if resp.Content != noPublicAnswer {
+		t.Fatalf("unknown structured output leaked: %q", resp.Content)
+	}
+}
+
+func TestPublicResponseTextPreservesCodeExamples(t *testing.T) {
+	input := "Use `<think>literal</think>`.\n```html\n<think>literal</think>\n```"
+	got, err := PublicResponseText(input)
+	if err != nil || got != input {
+		t.Fatalf("code example changed: %q, %v", got, err)
 	}
 }

@@ -7,15 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet — see [0.2.0-preview.1](#020-preview1---unreleased) below for the
-current release candidate.
+### Added
 
-## [0.2.0-preview.1] - Unreleased
+- **Quiet Hours (P-021, #179)** — a schedule-gated idle trigger that composes
+  a private end-of-day reflection journal entry from the day's durable
+  events; inactive until a schedule is configured.
+- **Workflow health-check wake action (#174)** — periodic dead-model and
+  stalled-execution detection surfaced through the normal wake-action ladder.
+- **PR comment watch wake action (#172)** — a deterministic zero-token
+  watcher that turns new PR comments into wake events.
 
-**Release candidate — not yet tagged.** Prepared on branch
-`release/v0.2.0-preview.1-docs` for public-preview announcement. Everything in
-this section is present on `main` as of commit `9a21215`, but no `v0.2.0-preview.1`
-tag or GitHub Release has been created.
+### Changed
+
+- Retired hard-coded retired-model defaults (`deepseek-v4-flash:cloud`) in
+  favor of config-driven fallback chains (#174).
+
+### Fixed
+
+- Memory gate now honors top-level `memory:` configuration the same way the
+  memory store does, instead of silently running hardcoded defaults when the
+  legacy nested block was absent (#177).
+- Freewill test fixture dispatcher separation and macOS `/var` path
+  canonicalization restored the E28/E79 promise acceptance tests and the
+  governed-notebook one-cycle acceptance test (#180).
+
+## [0.3.0] - 2026-12-04
+
+Roadmap-track work merged to `staging` since the preview-branch cut. See the
+[Prizm Roadmap](./docs/architecture/PRIZM_ROADMAP.md) for the R1–R8 delivery
+gates this work belongs to.
+
+### Added
+
+- **R1 approved-task recovery and isolated validation (#84)** — approved
+  proposals now connect to durable execution: exact approval identity is
+  carried through apply and resume, isolated-worktree runs validate with the
+  project's configured validation, and run reports reconstruct from durable
+  state after restart.
+- **R2 scoped memory lifecycle and isolation (#85)** — memory capture,
+  retrieval, supersession, and fallback are scoped to user/project/task;
+  prompt-time memory injection respects scope boundaries.
+- **R1 durable delegation, uncapped runs, and private outputs (#87)** — a
+  durable event outbox with idempotency keys and lease-based claim/retry for
+  delegation commands; aggregate retries and run duration are uncapped unless
+  a workflow definition authors an explicit cap; delegated outputs are private
+  to their intended consumer.
+- **Freewill intention contracts, disabled (#92)** — policy-only typed
+  intention/candidate contracts and lifecycle validators behind independent
+  `freewill.enabled` / `freewill.scheduling.enabled` flags (both default
+  `false`, no runtime consumer). See
+  [ADR 0003](./docs/architecture/decisions/0003-freewill-intention-contracts.md).
+
+### Changed
+
+- **Recall idempotency and reconciliation (#86)** — durable memory-sync
+  intents: recall capture is idempotent, retries are reconciliation-safe,
+  and outages fall back to local memory without scope leakage
+  (R2/R6 groundwork).
+
+### Fixed
+
+- **Durable multi-agent task recovery (#89)** — restart, duplicate grant,
+  and approval interruption in multi-agent runs recover through the durable
+  outbox instead of dropping silently; Windows symlink resolution and
+  credential redaction in validation evidence were hardened alongside.
+
+## [0.2.0-preview.1] - 2026-07-15
+
+Prepared on branch `release/v0.2.0-preview.1-docs` for public-preview
+announcement; tagged 2026-07-15. Everything in this section is present on
+`main` as of commit `9a21215`.
 
 ### Added
 
@@ -96,11 +157,11 @@ tag or GitHub Release has been created.
 
 - Idle guard for scheduled tasks — `hasWorkToDo()` checks locally before calling
   cloud LLM, achieving ~93 % token reduction on idle runs
-  ([29fed19](https://github.com/emaharmony/prism/commit/29fed19)).
+  ([29fed19](https://github.com/emaharmony/prizm/commit/29fed19)).
 - Per-skill work detection: `project_work` inspects `PROJECT_STATE.md` and
   `git status`; `auto_patch` checks failing tests, open PRs, and Remembrance
   tasks; `review_improvements` checks for active proposals
-  ([29fed19](https://github.com/emaharmony/prism/commit/29fed19)).
+  ([29fed19](https://github.com/emaharmony/prizm/commit/29fed19)).
 
 ### Fixed
 
@@ -108,25 +169,25 @@ tag or GitHub Release has been created.
   `POST /v2/search` branch with `sources:["images"]` and hardened
   `downloadImage` to validate content-type and magic bytes, rejecting anti-bot
   HTML responses
-  ([2eb8d28](https://github.com/emaharmony/prism/commit/2eb8d28)).
+  ([2eb8d28](https://github.com/emaharmony/prizm/commit/2eb8d28)).
 
 ### Changed
 
 - Schedule intervals tuned: `project_work` 10 → 15 min, `pr-check` 10 → 30 min,
   `auto_patch` 4 → 6 h
-  ([29fed19](https://github.com/emaharmony/prism/commit/29fed19)).
+  ([29fed19](https://github.com/emaharmony/prizm/commit/29fed19)).
 - README updated with sub-agent delegation, worktree isolation, skill-use, and
   Claude Code provider documentation
-  ([9010cf8](https://github.com/emaharmony/prism/commit/9010cf8)).
+  ([9010cf8](https://github.com/emaharmony/prizm/commit/9010cf8)).
 
 ### Removed
 
 - Outdated `checksum_test.go` (replaced by current test coverage)
-  ([9010cf8](https://github.com/emaharmony/prism/commit/9010cf8)).
+  ([9010cf8](https://github.com/emaharmony/prizm/commit/9010cf8)).
 
-[0.1.0]: https://github.com/emaharmony/prism/commit/41c1d4f
-[0.2.0-preview.1]: https://github.com/emaharmony/prism/compare/41c1d4f...9a21215
-[Unreleased]: https://github.com/emaharmony/prism/compare/9a21215...main
+[0.1.0]: https://github.com/emaharmony/prizm/commit/41c1d4f
+[0.2.0-preview.1]: https://github.com/emaharmony/prizm/compare/41c1d4f...9a21215
+[Unreleased]: https://github.com/emaharmony/prizm/compare/9a21215...main
 
 Note: neither `v0.1.0` nor `v0.2.0-preview.1` has an actual Git tag or GitHub
 Release yet, so the links above compare commit SHAs directly rather than tags.

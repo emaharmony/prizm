@@ -1,0 +1,35 @@
+{
+  "run_id": "run_01M8X9A35DCRKEFHJPDVK6CY7E",
+  "original_objective": "Fix Slugify in slug.go so that consecutive spaces collapse to a single dash (slug_test.go TestSlugifyCollapsesSpaces currently fails: Slugify(\"a  b\") returns \"a--b\", want \"a-b\"). Keep the existing public API. Do not modify slug_test.go.\n\nPRE-AUTHORED IMPLEMENTATION PLAN (validate and emit exactly this):\n1. In Slugify, replace the unconditional separator write with one that emits '-' only when the builder is non-empty AND does not already end with '-'.\n\nACCEPTANCE CRITERIA (copy into plan):\n- go test . passes in the workspace\n- Slugify(\"a  b\") == \"a-b\"\n- Slugify(\"Hello World\") == \"hello-world\"",
+  "plan_summary": "Planner completed 1 visit(s) with outcome plan_ready.",
+  "implementation_summary": "Developer completed 1 visit(s) with outcome implementation_ready.",
+  "artifacts": [
+    {
+      "kind": "file",
+      "uri": "slug.go"
+    }
+  ],
+  "tests_executed": [
+    "tester role validation (command details unavailable)"
+  ],
+  "test_outcome": "tests_skipped",
+  "loop_history": null,
+  "budget_usage": {
+    "tokens": {
+      "prompt_tokens": 15110,
+      "completion_tokens": 1113,
+      "total_tokens": 16223
+    },
+    "total_local_iterations": 7,
+    "retries": 0,
+    "repeated_failures": 0,
+    "elapsed": 12011747000
+  },
+  "warnings": null,
+  "final_status": "failed",
+  "terminal_outcome": {
+    "condition": "failed",
+    "reason": "multiagent: invalid contract: handoff objective is required",
+    "at": "2026-12-03T06:26:48.467023Z"
+  }
+}

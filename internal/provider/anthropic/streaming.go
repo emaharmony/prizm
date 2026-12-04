@@ -14,19 +14,34 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/emaharmony/prism/internal/provider"
-	"github.com/emaharmony/prism/internal/retry"
-	"github.com/emaharmony/prism/internal/sse"
+	"github.com/emaharmony/prizm/internal/provider"
+	"github.com/emaharmony/prizm/internal/retry"
+	"github.com/emaharmony/prizm/internal/sse"
 )
 
 // GenerateStream calls the Anthropic Messages API with streaming enabled.
 func (p *Provider) GenerateStream(ctx context.Context, req provider.GenerateRequest) (<-chan provider.TokenChunk, error) {
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = protocolDefaultMaxTokens
+	}
 	anthReq := messagesRequest{
 		Model:       req.Model,
-		MaxTokens:   req.MaxTokens,
+		MaxTokens:   maxTokens,
 		Messages:    []anthropicMessage{{Role: "user", Content: req.Prompt}},
 		Temperature: req.Temperature,
 		Stream:      true,
+	}
+
+	// V76: Use system blocks with cache_control for prompt caching (same as sync path)
+	if req.System != "" {
+		anthReq.System = []systemBlock{
+			{
+				Type:         "text",
+				Text:         req.System,
+				CacheControl: &cacheControl{Type: "ephemeral"},
+			},
+		}
 	}
 
 	body, err := json.Marshal(anthReq)
@@ -50,11 +65,11 @@ func (p *Provider) GenerateStream(ctx context.Context, req provider.GenerateRequ
 	// Handle retryable errors consistently with sync path
 	if resp.StatusCode == http.StatusTooManyRequests {
 		resp.Body.Close()
-		return nil, retry.NewRetryableError(fmt.Errorf("anthropic: rate limited (429)"))
+		return nil, retry.NewRetryableErrorAfter(fmt.Errorf("anthropic: rate limited (429)"), retry.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
 	}
 	if resp.StatusCode == http.StatusServiceUnavailable {
 		resp.Body.Close()
-		return nil, retry.NewRetryableError(fmt.Errorf("anthropic: service unavailable (503)"))
+		return nil, retry.NewRetryableErrorAfter(fmt.Errorf("anthropic: service unavailable (503)"), retry.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
 	}
 	if resp.StatusCode == http.StatusBadGateway {
 		resp.Body.Close()

@@ -1,4 +1,4 @@
-// Package workflow provides Prism's workflow execution engine (V7+).
+// Package workflow provides Prizm's workflow execution engine (V7+).
 //
 // V13 adds the delegation step handler: when a workflow step has type "delegate",
 // the runner resolves the named agent from the agent registry and calls the
@@ -21,9 +21,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/emaharmony/prism/internal/agent"
-	"github.com/emaharmony/prism/internal/policy"
-	"github.com/emaharmony/prism/internal/provider"
+	"github.com/emaharmony/prizm/internal/agent"
+	"github.com/emaharmony/prizm/internal/policy"
+	"github.com/emaharmony/prizm/internal/provider"
 )
 
 // DelegationConfig holds the configuration for executing a delegation step.
@@ -75,7 +75,7 @@ func ExecuteDelegate(ctx context.Context, cfg DelegationConfig, step Step, input
 			},
 			Subject: policy.Subject{
 				Type: "workflow",
-				ID:   "prism-workflow",
+				ID:   "prizm-workflow",
 			},
 		}
 		decision := cfg.PolicyEvaluator.Evaluate(req)
@@ -118,7 +118,7 @@ func ExecuteDelegate(ctx context.Context, cfg DelegationConfig, step Step, input
 		Model:       a.Model,
 		Prompt:      subtask,
 		Temperature: 0.2,
-		MaxTokens:   2048,
+		MaxTokens:   0,
 	})
 	durationMs := time.Since(start).Milliseconds()
 
@@ -131,18 +131,22 @@ func ExecuteDelegate(ctx context.Context, cfg DelegationConfig, step Step, input
 		})
 		return nil, fmt.Errorf("delegate step %q: LLM call failed: %w", step.ID, err)
 	}
+	publicOutput, sanitizeErr := agent.PublicResponseText(resp.Text)
+	if sanitizeErr != nil || publicOutput == "" {
+		publicOutput = "The delegated model did not return a public answer."
+	}
 
 	// 5. Emit completion event
 	emitEvent(agent.EventAgentCompleted, "agent-"+agentName, map[string]any{
 		"agent_name":  agentName,
 		"subtask":     subtask,
-		"output":      resp.Text,
+		"output":      publicOutput,
 		"duration_ms": durationMs,
 	})
 
 	return &DelegationResult{
 		AgentName:  agentName,
-		Output:     resp.Text,
+		Output:     publicOutput,
 		DurationMs: durationMs,
 	}, nil
 }

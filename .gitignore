@@ -5,13 +5,18 @@
 *.swo
 *~
 
-# Prism build artifacts (binaries at repo root only)
+# Prizm build artifacts (binaries at repo root only)
 *.exe
 /prism
 /prism-cli
 /prism-bus
 /prism-agent
 prism-data/
+/prizm
+/prizm-cli
+/prizm-bus
+/prizm-agent
+prizm-data/
 
 # Environment & secrets
 .env
@@ -54,6 +59,7 @@ runs/*
 tmp_natspub/
 tmp/
 .tmp/
+/.tmp*
 dist/
 build/
 coverage/
@@ -62,12 +68,16 @@ coverage-gate.md
 test-results/
 /prism-panel
 .prism/
+/prizm-panel
+.prizm/
 
 # Local config (contains secrets)
 prism.yaml
+prizm.yaml
 
 # Workspace — local state, never shipped
 prism-workspace/
+prizm-workspace/
 docs/PUDGYPOWER-FACTORY-RUNBOOK.md
 /campaign
 /references
@@ -92,3 +102,14 @@ docs/PUDGYPOWER-FACTORY-RUNBOOK.md
 .codeium/
 # Remove the next line if your team commits a shared MCP config:
 .mcp.json
+
+# Test-run artifact: relative default embedding index path resolves inside source tree
+internal/memory/memory/
+/.codex-go-cache
+/.tmp-gocache
+/.tmp-gomodcache
+/.tmp-localappdata
+/.tmp-staticcheck
+/.tmp-worker-lifecycle-tests
+/.worktrees
+.tmp-pr87-body.md

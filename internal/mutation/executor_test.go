@@ -3,18 +3,61 @@ package mutation
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
-	"github.com/emaharmony/prism/internal/approval"
+	"github.com/emaharmony/prizm/internal/approval"
+	"github.com/emaharmony/prizm/internal/gitx"
+	"github.com/emaharmony/prizm/internal/tool"
 )
+
+func TestExecutorAppliesExactApprovedPatch(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	for _, args := range [][]string{{"init", "-b", "main"}, {"config", "user.email", "test@prizm.local"}, {"config", "user.name", "Prizm Test"}} {
+		if _, err := gitx.RunCommand(ctx, root, "", "git", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitx.RunCommand(ctx, root, "", "git", "add", "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitx.RunCommand(ctx, root, "", "git", "commit", "-m", "base"); err != nil {
+		t.Fatal(err)
+	}
+	base, _ := gitx.CurrentSHA(ctx, root)
+	patch := "diff --git a/base.txt b/base.txt\n--- a/base.txt\n+++ b/base.txt\n@@ -1 +1 @@\n-base\n+changed\n"
+	plan, err := gitx.PlanPatch(ctx, root, patch, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := approval.NewStore(t.TempDir())
+	a := approval.NewApproval("run-patch", "exec-patch", "developer", "prizm", approval.MutationApplyPatch, "1 files", patch, approval.PolicyDecision{Decision: approval.DecisionRequiresApproval})
+	a.PatchPlan = &approval.PatchPlan{BaseSHA: plan.BaseSHA, BaseTree: plan.BaseTree, ExpectedTree: plan.ExpectedTree, PatchSHA256: plan.PatchSHA256, Paths: plan.Paths}
+	if err := store.Save(a); err != nil {
+		t.Fatal(err)
+	}
+	result, err := NewExecutor(root, store, root).ApplyWithRun(ctx, a.RunID, a.ApprovalID, "operator")
+	if err != nil || !result.Success {
+		t.Fatalf("result=%#v err=%v", result, err)
+	}
+	tree, _ := gitx.WorktreeTree(ctx, root)
+	if tree != plan.ExpectedTree {
+		t.Fatalf("tree=%q expected=%q", tree, plan.ExpectedTree)
+	}
+}
 
 func TestExecutorApplyApprovedWrites(t *testing.T) {
 	tmpDir := t.TempDir()
 	store := approval.NewStore(tmpDir)
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prism", "write_file", "output.txt", "hello world", policy)
+	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prizm", "write_file", "output.txt", "hello world", policy)
 	store.Save(a)
 
 	executor := NewExecutor(tmpDir, store)
@@ -48,22 +91,160 @@ func TestExecutorApplyApprovedWrites(t *testing.T) {
 	hasApplied := false
 	for _, evt := range events {
 		switch evt {
-		case "prism.approval.granted":
+		case "prizm.approval.granted":
 			hasGranted = true
-		case "prism.mutation.validated":
+		case "prizm.mutation.validated":
 			hasValidated = true
-		case "prism.mutation.applied":
+		case "prizm.mutation.applied":
 			hasApplied = true
 		}
 	}
 	if !hasGranted {
-		t.Error("expected prism.approval.granted event")
+		t.Error("expected prizm.approval.granted event")
 	}
 	if !hasValidated {
-		t.Error("expected prism.mutation.validated event")
+		t.Error("expected prizm.mutation.validated event")
 	}
 	if !hasApplied {
-		t.Error("expected prism.mutation.applied event")
+		t.Error("expected prizm.mutation.applied event")
+	}
+}
+
+func TestExecutorApplyToolCallExecutesShellCommand(t *testing.T) {
+	runsDir := t.TempDir()
+	store := approval.NewStore(runsDir)
+
+	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "shell tool requires approval in gated mode"}
+	a := approval.NewApproval("run_shell", "corr_shell", "lumi", "prizm", approval.MutationToolCall, "echo hello", "", policy)
+	a.ToolName = "shell"
+	a.Input = map[string]any{"command": "echo hello"}
+	store.Save(a)
+
+	executor := NewExecutor(".", store)
+	executor.SetShellTool(&tool.ShellTool{
+		Policy:         tool.ShellPolicy{Tier: "tier_3"},
+		DefaultTimeout: 10,
+		MaxOutputBytes: 10240,
+		MaxStderrBytes: 5120,
+	})
+
+	result, err := executor.ApplyWithRun(context.Background(), "run_shell", a.ApprovalID, "ema")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.Success {
+		t.Fatalf("expected success, got: %s", result.Message)
+	}
+	if !strings.Contains(result.Message, "hello") {
+		t.Errorf("expected stdout to contain 'hello', got %q", result.Message)
+	}
+}
+
+func TestExecutorApplyToolCallWithoutShellToolFailsClearly(t *testing.T) {
+	runsDir := t.TempDir()
+	store := approval.NewStore(runsDir)
+
+	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
+	a := approval.NewApproval("run_shell", "corr_shell", "lumi", "prizm", approval.MutationToolCall, "echo hello", "", policy)
+	a.ToolName = "shell"
+	a.Input = map[string]any{"command": "echo hello"}
+	store.Save(a)
+
+	executor := NewExecutor(".", store) // no SetShellTool call
+
+	result, err := executor.ApplyWithRun(context.Background(), "run_shell", a.ApprovalID, "ema")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Success {
+		t.Fatal("expected failure without a configured shell tool")
+	}
+	if !strings.Contains(result.Message, "not configured") {
+		t.Errorf("expected a clear 'not configured' message, got %q", result.Message)
+	}
+}
+
+func TestExecutorApplyToolCallHardBlocklistSurvivesApproval(t *testing.T) {
+	runsDir := t.TempDir()
+	store := approval.NewStore(runsDir)
+
+	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
+	// Simulates a stale/tampered approval record targeting a hard-blocklisted
+	// command — validateSafety must refuse this even with a tier_3 shell tool
+	// configured, since the hard blocklist is always enforced first.
+	a := approval.NewApproval("run_shell", "corr_shell", "lumi", "prizm", approval.MutationToolCall, "rm -rf /*", "", policy)
+	a.ToolName = "shell"
+	a.Input = map[string]any{"command": "rm -rf /*"}
+	store.Save(a)
+
+	executor := NewExecutor(".", store)
+	executor.SetShellTool(&tool.ShellTool{Policy: tool.ShellPolicy{Tier: "tier_3"}})
+
+	result, err := executor.ApplyWithRun(context.Background(), "run_shell", a.ApprovalID, "ema")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Success {
+		t.Fatal("expected hard-blocklisted command to fail even when approved")
+	}
+}
+
+func TestExecutorApplyToolCallExecutesGitAddViaRegistry(t *testing.T) {
+	root := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.email", "test@prizm.local")
+	runGit("config", "user.name", "Prizm Test")
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("hello\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".")
+	runGit("commit", "-m", "initial")
+
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("content\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	runsDir := t.TempDir()
+	store := approval.NewStore(runsDir)
+	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
+	a := approval.NewApproval("run_git", "corr_git", "lumi", "prizm", approval.MutationToolCall, "file.txt", "", policy)
+	a.ToolName = "git_add"
+	a.Input = map[string]any{"path": "file.txt", "repo_path": root}
+	store.Save(a)
+
+	registry := tool.NewRegistry()
+	if err := registry.Register(&tool.GitAddTool{ToolPaths: tool.ToolPaths{WorkspaceRoot: root}}); err != nil {
+		t.Fatalf("register git_add tool: %v", err)
+	}
+	executor := NewExecutor(root, store)
+	executor.SetRegistry(registry)
+
+	result, err := executor.ApplyWithRun(context.Background(), "run_git", a.ApprovalID, "ema")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.Success {
+		t.Fatalf("expected success, got: %s", result.Message)
+	}
+
+	// Confirm the file was actually staged, exactly once — this is the real
+	// side effect of the approval, not just an after-the-fact record.
+	statusCmd := exec.Command("git", "status", "--porcelain")
+	statusCmd.Dir = root
+	out, err := statusCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git status failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "A  file.txt") {
+		t.Fatalf("expected file.txt to be staged after approval, got status:\n%s", out)
 	}
 }
 
@@ -79,7 +260,7 @@ func TestExecutorApplyApprovedAbsolutePathWithinAllowedRoot(t *testing.T) {
 	}
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_clear", "corr_clear", "test-cli", "prism", "write_file", targetPath, "", policy)
+	a := approval.NewApproval("run_clear", "corr_clear", "test-cli", "prizm", "write_file", targetPath, "", policy)
 	if err := store.Save(a); err != nil {
 		t.Fatalf("save approval: %v", err)
 	}
@@ -107,7 +288,7 @@ func TestExecutorDeniedApprovalDoesNotWrite(t *testing.T) {
 	store := approval.NewStore(tmpDir)
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prism", "write_file", "output.txt", "hello world", policy)
+	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prizm", "write_file", "output.txt", "hello world", policy)
 	a.Deny("ema", "not needed")
 	store.Save(a)
 
@@ -135,7 +316,7 @@ func TestExecutorUnsafePathDoesNotWrite(t *testing.T) {
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
 
 	// Path traversal
-	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prism", "write_file", "../outside.txt", "malicious", policy)
+	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prizm", "write_file", "../outside.txt", "malicious", policy)
 	store.Save(a)
 
 	executor := NewExecutor(tmpDir, store)
@@ -155,12 +336,12 @@ func TestExecutorUnsafePathDoesNotWrite(t *testing.T) {
 
 	hasFailed := false
 	for _, evt := range events {
-		if evt == "prism.mutation.failed" {
+		if evt == "prizm.mutation.failed" {
 			hasFailed = true
 		}
 	}
 	if !hasFailed {
-		t.Error("expected prism.mutation.failed event")
+		t.Error("expected prizm.mutation.failed event")
 	}
 }
 
@@ -169,7 +350,7 @@ func TestExecutorAbsolutePathDoesNotWrite(t *testing.T) {
 	store := approval.NewStore(tmpDir)
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prism", "write_file", "/etc/passwd", "malicious", policy)
+	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prizm", "write_file", "/etc/passwd", "malicious", policy)
 	store.Save(a)
 
 	executor := NewExecutor(tmpDir, store)
@@ -189,7 +370,7 @@ func TestExecutorFailedMutationEmitsFailed(t *testing.T) {
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
 	// Trying to write to a directory that doesn't exist, but path goes outside
-	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prism", "write_file", "", "", policy)
+	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prizm", "write_file", "", "", policy)
 	store.Save(a)
 
 	executor := NewExecutor(tmpDir, store)
@@ -209,12 +390,12 @@ func TestExecutorFailedMutationEmitsFailed(t *testing.T) {
 
 	hasFailed := false
 	for _, evt := range events {
-		if evt == "prism.mutation.failed" {
+		if evt == "prizm.mutation.failed" {
 			hasFailed = true
 		}
 	}
 	if !hasFailed {
-		t.Error("expected prism.mutation.failed event for empty path")
+		t.Error("expected prizm.mutation.failed event for empty path")
 	}
 }
 
@@ -223,7 +404,7 @@ func TestExecutorDenyApproval(t *testing.T) {
 	store := approval.NewStore(tmpDir)
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prism", "write_file", "test.txt", "content", policy)
+	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prizm", "write_file", "test.txt", "content", policy)
 	store.Save(a)
 
 	executor := NewExecutor(tmpDir, store)
@@ -250,12 +431,12 @@ func TestExecutorDenyApproval(t *testing.T) {
 	// Verify event emitted
 	hasDenied := false
 	for _, evt := range events {
-		if evt == "prism.approval.denied" {
+		if evt == "prizm.approval.denied" {
 			hasDenied = true
 		}
 	}
 	if !hasDenied {
-		t.Error("expected prism.approval.denied event")
+		t.Error("expected prizm.approval.denied event")
 	}
 }
 
@@ -270,7 +451,7 @@ func TestExecutorContentSizeLimit(t *testing.T) {
 	}
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prism", "write_file", "big.txt", string(largeContent), policy)
+	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prizm", "write_file", "big.txt", string(largeContent), policy)
 	store.Save(a)
 
 	executor := NewExecutor(tmpDir, store)
@@ -305,12 +486,12 @@ func TestExecutorApprovalNotFound(t *testing.T) {
 
 	hasFailed := false
 	for _, evt := range events {
-		if evt == "prism.mutation.failed" {
+		if evt == "prizm.mutation.failed" {
 			hasFailed = true
 		}
 	}
 	if !hasFailed {
-		t.Error("expected prism.mutation.failed event")
+		t.Error("expected prizm.mutation.failed event")
 	}
 }
 
@@ -319,7 +500,7 @@ func TestExecutorWriteToSubdirectory(t *testing.T) {
 	store := approval.NewStore(tmpDir)
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prism", "write_file", "subdir/output.txt", "hello world", policy)
+	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prizm", "write_file", "subdir/output.txt", "hello world", policy)
 	store.Save(a)
 
 	executor := NewExecutor(tmpDir, store)
@@ -347,7 +528,7 @@ func TestExecutorCreateDirectoryApprovedCreatesDirectory(t *testing.T) {
 	store := approval.NewStore(tmpDir)
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_mkdir", "corr_mkdir", "test-cli", "prism", approval.MutationCreateDirectory, "empty/child", "", policy)
+	a := approval.NewApproval("run_mkdir", "corr_mkdir", "test-cli", "prizm", approval.MutationCreateDirectory, "empty/child", "", policy)
 	if err := store.Save(a); err != nil {
 		t.Fatalf("save approval: %v", err)
 	}
@@ -379,7 +560,7 @@ func TestExecutorCreateDirectoryApprovedAbsolutePathWithinAllowedRoot(t *testing
 
 	targetPath := filepath.Join(allowedRoot, "empty")
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_mkdir_abs", "corr_mkdir_abs", "test-cli", "prism", approval.MutationCreateDirectory, targetPath, "", policy)
+	a := approval.NewApproval("run_mkdir_abs", "corr_mkdir_abs", "test-cli", "prizm", approval.MutationCreateDirectory, targetPath, "", policy)
 	if err := store.Save(a); err != nil {
 		t.Fatalf("save approval: %v", err)
 	}
@@ -409,7 +590,7 @@ func TestExecutorCreateDirectoryRejectsExistingFile(t *testing.T) {
 	}
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_mkdir_file", "corr_mkdir_file", "test-cli", "prism", approval.MutationCreateDirectory, "file.txt", "", policy)
+	a := approval.NewApproval("run_mkdir_file", "corr_mkdir_file", "test-cli", "prizm", approval.MutationCreateDirectory, "file.txt", "", policy)
 	if err := store.Save(a); err != nil {
 		t.Fatalf("save approval: %v", err)
 	}
@@ -433,7 +614,7 @@ func TestExecutorCannotOverwriteDirectory(t *testing.T) {
 	os.MkdirAll(dirPath, 0755)
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prism", "write_file", "mydir", "content", policy)
+	a := approval.NewApproval("run_01KM", "corr_01KM", "test-cli", "prizm", "write_file", "mydir", "content", policy)
 	store.Save(a)
 
 	executor := NewExecutor(tmpDir, store)
@@ -475,7 +656,7 @@ func TestExecutorSymlinkEscapeBlocked(t *testing.T) {
 	}
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_symlink", "corr_symlink", "test-cli", "prism", "write_file", "escape_link/malicious.txt", "malicious content", policy)
+	a := approval.NewApproval("run_symlink", "corr_symlink", "test-cli", "prizm", "write_file", "escape_link/malicious.txt", "malicious content", policy)
 	store.Save(a)
 
 	executor := NewExecutor(tmpDir, store)
@@ -510,7 +691,7 @@ func TestExecutorDirectSymlinkBlocked(t *testing.T) {
 	}
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_sym2", "corr_sym2", "test-cli", "prism", "write_file", "target_link", "overwritten", policy)
+	a := approval.NewApproval("run_sym2", "corr_sym2", "test-cli", "prizm", "write_file", "target_link", "overwritten", policy)
 	store.Save(a)
 
 	executor := NewExecutor(tmpDir, store)
@@ -528,7 +709,7 @@ func TestExecutorAlreadyApprovedAppliesWithoutReapproval(t *testing.T) {
 	tmpDir := t.TempDir()
 	store := approval.NewStore(tmpDir)
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_approved", "corr", "test", "prism", approval.MutationWriteFile, "approved.txt", "content", policy)
+	a := approval.NewApproval("run_approved", "corr", "test", "prizm", approval.MutationWriteFile, "approved.txt", "content", policy)
 	if err := a.Approve("first-reviewer"); err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +739,7 @@ func TestExecutorDenyApprovalErrors(t *testing.T) {
 	}
 
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_deny_error", "corr", "test", "prism", approval.MutationWriteFile, "file.txt", "content", policy)
+	a := approval.NewApproval("run_deny_error", "corr", "test", "prizm", approval.MutationWriteFile, "file.txt", "content", policy)
 	if err := a.Approve("reviewer"); err != nil {
 		t.Fatal(err)
 	}
@@ -574,7 +755,7 @@ func TestExecutorRejectsEmptyApprover(t *testing.T) {
 	tmpDir := t.TempDir()
 	store := approval.NewStore(tmpDir)
 	policy := approval.PolicyDecision{Decision: "requires_approval", Reason: "test"}
-	a := approval.NewApproval("run_empty_approver", "corr", "test", "prism", approval.MutationWriteFile, "file.txt", "content", policy)
+	a := approval.NewApproval("run_empty_approver", "corr", "test", "prizm", approval.MutationWriteFile, "file.txt", "content", policy)
 	if err := store.Save(a); err != nil {
 		t.Fatal(err)
 	}
