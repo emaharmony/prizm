@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "remembrance"
-version = "0.2.0-preview.1"
+version = "0.3.0"
 description = "Remembrance — Event-driven semantic memory for agentic workflows"
 requires-python = ">=3.11"
 dependencies = [
