@@ -18,7 +18,7 @@ var ErrNoModelAvailable = errors.New("no model available in fallback chain")
 // GateExtractor decides whether a conversation turn is worth remembering
 // and extracts structured memory from it using local Ollama models.
 type GateExtractor struct {
-	Models        []string // Ordered fallback chain: e.g. ["nemotron-3-nano:4b", "qwen3.5:4b"]
+	Models        []string // Ordered fallback chain: e.g. ["nemotron-3-nano:4b"]
 	OllamaURL     string   // Base URL for Ollama API (default http://localhost:11434)
 	FallbackModel string   // Session model name (not called from here — just metadata)
 	HTTPClient    *http.Client

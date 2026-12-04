@@ -1,0 +1,35 @@
+{
+  "proposal_id": "prop_01M8WXTJ9NBSS54VVJPRFFXZ4R",
+  "approval_id": "appr_01M8WXTJ9N9JJQSNCV0E1T9YE5",
+  "run_id": "run_01M8WXTEME3QV9FHECF896NXXY",
+  "correlation_id": "run_01M8WXTEME3QV9FHECF896NXXY:developer:1",
+  "status": "approved",
+  "requested_by": "developer",
+  "project": "multiagent",
+  "mutation_type": "apply_patch",
+  "target_path": "1 files",
+  "content": "diff --git a/slug.go b/slug.go\n--- a/slug.go\n+++ b/slug.go\n@@ -12,7 +12,10 @@\n \t\tif unicode.IsLetter(r) || unicode.IsDigit(r) {\n \t\t\tb.WriteRune(unicode.ToLower(r))\n \t\t} else {\n-\t\t\tb.WriteRune('-')\n+\t\t\ts := b.String()\n+\t\t\tif len(s) \u003e 0 \u0026\u0026 !strings.HasSuffix(s, \"-\") {\n+\t\t\t\tb.WriteRune('-')\n+\t\t\t}\n \t\t}\n \t}\n \treturn strings.Trim(b.String(), \"-\")\n",
+  "preview": "Atomic patch changing 1 files at f3b851f9df07f37cb70a72c9dea1eab7f55eb186",
+  "tool_name": "apply_patch_proposal",
+  "input": {
+    "base_sha": "f3b851f9df07f37cb70a72c9dea1eab7f55eb186",
+    "patch": "diff --git a/slug.go b/slug.go\n--- a/slug.go\n+++ b/slug.go\n@@ -12,7 +12,10 @@\n \t\tif unicode.IsLetter(r) || unicode.IsDigit(r) {\n \t\t\tb.WriteRune(unicode.ToLower(r))\n \t\t} else {\n-\t\t\tb.WriteRune('-')\n+\t\t\ts := b.String()\n+\t\t\tif len(s) \u003e 0 \u0026\u0026 !strings.HasSuffix(s, \"-\") {\n+\t\t\t\tb.WriteRune('-')\n+\t\t\t}\n \t\t}\n \t}\n \treturn strings.Trim(b.String(), \"-\")\n"
+  },
+  "patch_plan": {
+    "base_sha": "f3b851f9df07f37cb70a72c9dea1eab7f55eb186",
+    "base_tree": "e8a7792ebedcb51a95d49a09984fe9a7448bee84",
+    "planning_tree": "e8a7792ebedcb51a95d49a09984fe9a7448bee84",
+    "expected_tree": "e88503f943e35837451d0be3b690ce62729bfea8",
+    "patch_sha256": "3a14432a1f6e4efdd2bdd48320d4ff25f51f5a1252c10349c31a9668bf3e21fc",
+    "paths": [
+      "slug.go"
+    ]
+  },
+  "created_at": "2026-12-03T03:05:33.237543Z",
+  "approved_by": "lumi",
+  "approved_at": "2026-12-03T03:05:39.608226Z",
+  "policy": {
+    "decision": "requires_approval",
+    "reason": "apply_patch_proposal requires explicit approval to apply the atomic patch"
+  }
+}

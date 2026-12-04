@@ -668,7 +668,7 @@ func executeServe(args []string) {
 		if memCfg.QueryPlannerEnabled {
 			qpModel := memCfg.QueryPlannerModel
 			if qpModel == "" {
-				qpModel = "deepseek-v4-flash:cloud"
+				qpModel = "glm-5.3-flash:cloud"
 			}
 			qpTimeout := 300 * time.Second // default 5 min
 			if memCfg.QueryPlannerTimeoutS > 0 {
@@ -770,7 +770,7 @@ func executeServe(args []string) {
 	// V77: Memory extraction subscriber — consumes prizm.memory.extract.requested events
 	// and runs the gate → extract → store pipeline to persist memories.
 	if natsConn != nil && memoryStore != nil {
-		gateModels := []string{"qwen3.5:4b"} // default fallback
+		gateModels := []string{"nemotron-3-nano:4b"} // default fallback (qwen3.5:4b retired 12/3)
 		if len(cfg.Prizm.Memory.ModelFallbackChain) > 0 {
 			gateModels = cfg.Prizm.Memory.ModelFallbackChain
 		} else if cfg.Prizm.Memory.GateModel != "" {
@@ -1965,6 +1965,18 @@ func (cc *conversationContext) handleMessage(msg ChannelMessage) {
 	sendFinal := func(status, message string) {
 		if finalSent {
 			return
+		}
+		// Publish run failure for event-driven wake triggers (health checks etc.)
+		// — success publishes <agent>.run.completed further down; failures had
+		// no NATS signal before this.
+		if status != "completed" && cc.natsConn != nil && result != nil {
+			failPayload, _ := json.Marshal(map[string]any{
+				"run_id":  runID,
+				"status":  status,
+				"message": message,
+				"v":       1,
+			})
+			_ = cc.natsConn.Publish(result.AgentID+".run.failed", failPayload)
 		}
 		finalSent = true
 		// Only send a final report if we haven't already delivered the response.

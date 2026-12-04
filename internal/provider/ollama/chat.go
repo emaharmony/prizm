@@ -1,6 +1,7 @@
 package ollama
 
 import (
+	"os"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -256,7 +257,17 @@ func (cp *ChatProvider) ChatGenerate(ctx context.Context, req provider.ChatGener
 			return provider.ChatGenerateResponse{}, fmt.Errorf("ollama/chat: read response: %w", err)
 		}
 
-		if resp.StatusCode != http.StatusOK {
+		if wireLog := os.Getenv("PRIZM_OLLAMA_WIRE_LOG"); wireLog != "" {
+		// Qualification instrumentation: tees raw chat request/response bodies so
+		// that schema-flake diagnosis runs on captured bytes instead of
+		// reconstructions. Same contract as the /api/generate tee.
+		if f, ferr := os.OpenFile(wireLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); ferr == nil {
+			fmt.Fprintf(f, "=== CHAT REQUEST %s ===\n%s\n=== CHAT RESPONSE ===\n%s\n", time.Now().UTC().Format(time.RFC3339), bodyBytes, respBody)
+			f.Close()
+		}
+	}
+
+	if resp.StatusCode != http.StatusOK {
 			bodyStr := strings.TrimSpace(string(respBody))
 			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 			// A 429 caused by an account-level usage quota (as opposed to a

@@ -1,6 +1,8 @@
 package multiagent
 
 import (
+	"os"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +27,7 @@ type AgentRoleRunner struct {
 	proposals             ProposalResolver
 	patchBase             func(context.Context, string) (string, error)
 	sandboxApprovalBridge bool
+	promptEditor          func(request RoleRunRequest, prompt string) string
 	events                EventSink
 	now                   func() time.Time
 }
@@ -45,6 +48,11 @@ type AgentRoleRunnerOptions struct {
 	PatchBase             func(context.Context, string) (string, error)
 	SandboxApprovalBridge bool
 	Clock                 func() time.Time
+	// PromptEditor optionally rewrites the composed role prompt before the
+	// execution (e.g. compact reviewer evidence-package injection). It must
+	// be deterministic, bounded, and never change the role or the schema
+	// instruction semantics (Batch 12 Run-3 wiring).
+	PromptEditor func(request RoleRunRequest, prompt string) string
 }
 
 // NewAgentRoleRunner creates the real Prism agent adapter.
@@ -75,6 +83,7 @@ func NewAgentRoleRunner(options AgentRoleRunnerOptions) (*AgentRoleRunner, error
 		proposals:             options.Proposals,
 		patchBase:             patchBase,
 		sandboxApprovalBridge: options.SandboxApprovalBridge,
+		promptEditor:          options.PromptEditor,
 		now:                   now,
 	}, nil
 }
@@ -82,6 +91,16 @@ func NewAgentRoleRunner(options AgentRoleRunnerOptions) (*AgentRoleRunner, error
 // RunRole resolves the configured Prism agent, executes bounded local work,
 // strictly decodes its role output, applies governance results, and returns a
 // typed supervisor result.
+// ResolveExecutionProposals exposes the adapter's durable proposal lookup so
+// the recovery boundary can reconcile an uncertain mutation against the
+// approval store without a model call (Batch 12 §1).
+func (r *AgentRoleRunner) ResolveExecutionProposals(ctx context.Context, query ProposalQuery) ([]ProposalReference, error) {
+	if r.proposals == nil {
+		return nil, nil
+	}
+	return r.proposals.ResolveProposals(ctx, query)
+}
+
 func (r *AgentRoleRunner) RunRole(
 	ctx context.Context,
 	request RoleRunRequest,
@@ -140,6 +159,9 @@ func (r *AgentRoleRunner) RunRole(
 	if err != nil {
 		return RoleRunResult{}, err
 	}
+	if r.promptEditor != nil {
+		prompt = r.promptEditor(request, prompt)
+	}
 	finalResponseContract, err := roleSchemaInstructionForRequest(request)
 	if err != nil {
 		return RoleRunResult{}, err
@@ -153,6 +175,7 @@ func (r *AgentRoleRunner) RunRole(
 	defer cancelExecution()
 	executionRequest := AgentExecutionRequest{
 		RunID:                 request.Run.RunID,
+		WorkflowID:            request.Run.WorkflowID,
 		TaskID:                request.Run.Task.ID,
 		ExecutionKey:          request.Run.ExecutionKey,
 		Role:                  request.Run.CurrentRole,
@@ -415,7 +438,7 @@ func (r *AgentRoleRunner) Reflect(ctx context.Context, request ReflectionRequest
 	}
 	defer cancelExecution()
 	execution, err := r.executor.ExecuteAgent(executionContext, AgentExecutionRequest{
-		RunID: request.Run.RunID, TaskID: request.Run.Task.ID, ExecutionKey: request.Run.ExecutionKey,
+		RunID: request.Run.RunID, WorkflowID: request.Run.WorkflowID, TaskID: request.Run.Task.ID, ExecutionKey: request.Run.ExecutionKey,
 		Role: RoleReflector, Visit: request.Run.Visit, Profile: profile, Prompt: prompt,
 		Workspace: workspace, AllowedTools: append([]string(nil), request.RoleConfig.AllowedTools...),
 		RequiredCapabilities: append([]string(nil), request.RoleConfig.Capabilities...),
@@ -435,6 +458,14 @@ func (r *AgentRoleRunner) Reflect(ctx context.Context, request ReflectionRequest
 // incoming structured handoff, and the role's strict JSON contract.
 func BuildRolePrompt(request RoleRunRequest) (string, error) {
 	return buildRolePromptForProposalTool(request, "apply_patch_proposal")
+}
+
+// nativeEditLaneEnabled mirrors the executor's env gate (the lane is enabled
+// per deployment, not per-request): when on, prompt instructions must teach
+// the structured intent form, not the unified-diff form.
+func nativeEditLaneEnabled() bool {
+	value, ok := os.LookupEnv("PRIZM_SUBAGENT_NATIVE_EDIT")
+	return ok && value == "1"
 }
 
 func buildRolePromptForProposalTool(request RoleRunRequest, proposalTool string) (string, error) {
@@ -479,6 +510,13 @@ func buildRolePromptForProposalTool(request RoleRunRequest, proposalTool string)
 	if request.Run.CurrentRole == RoleDeveloper {
 		if proposalTool == "sandbox_propose_artifact" {
 			prompt += "\n\nDEVELOPER TOOL PROTOCOL: Before returning the developer role-schema JSON, emit exactly one separate JSON tool_request for sandbox_propose_artifact with an empty input object. Do not include a host path, artifact path, patch, or base_sha. Do not combine the tool request with the role-schema JSON. After Prizm returns the tool result, return only the developer role-schema JSON."
+		} else if nativeEditLaneEnabled() {
+			// Native-edit lane (Batch 11/12): the authorized input form is the
+			// structured edit intent — the unified-diff instruction actively
+			// fought the intent lane (models merged protocols; Run 4 preflight
+			// repro). The executor (subagent_worker execFn) validates the
+			// same intent envelope downstream; authorization stays there.
+			prompt += "\n\nDEVELOPER TOOL PROTOCOL: Before returning the developer role-schema JSON, emit exactly one separate JSON tool_request for apply_patch_proposal whose input is EXACTLY {\"path\": <target file>, \"edits\": [{\"find\": <exact current text from the provided source>, \"replace\": <new text>}]}. Do NOT send a unified diff, patch, or base_sha. Do not combine the tool request with the role-schema JSON. After Prizm returns the tool result, return only the developer role-schema JSON."
 		} else {
 			prompt += "\n\nDEVELOPER TOOL PROTOCOL: Before returning the developer role-schema JSON, emit exactly one separate JSON tool_request for apply_patch_proposal. Its input must contain the complete unified diff in patch and the exact observed git HEAD in base_sha. Do not combine the tool request with the role-schema JSON. After Prizm returns the tool result, return only the developer role-schema JSON."
 		}

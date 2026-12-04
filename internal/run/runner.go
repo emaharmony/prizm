@@ -66,6 +66,11 @@ type RunConfig struct {
 	MaxTokens    int
 	Timeout      time.Duration
 	DryRunPrompt bool // If true, build prompt and artifacts but skip LLM call
+	// ReasoningEffort optionally names a model-supported thinking level
+	// (low|high|max). Empty = provider default. Recorded as requested_effort in
+	// llm.requested/llm.completed payloads alongside the resolved effort so
+	// request-boundary propagation is verifiable from durable events alone.
+	ReasoningEffort string
 
 	// V3 tool execution configuration
 	ToolRegistry *tool.Registry
@@ -408,10 +413,13 @@ func (r *Runner) Run() (*RunResult, error) {
 	}
 
 	// 8. Emit llm.requested
+	resolvedEffort := resolveReasoningEffort(r.config.Model, r.config.ReasoningEffort)
 	llmReqEvt := r.emitWithParent(event.V2EventTypes.LLMRequested, "prizm-cli", map[string]any{
-		"model":       r.config.Model,
-		"temperature": r.config.Temperature,
-		"max_tokens":  r.config.MaxTokens,
+		"model":            r.config.Model,
+		"temperature":      r.config.Temperature,
+		"max_tokens":       r.config.MaxTokens,
+		"requested_effort": r.config.ReasoningEffort,
+		"resolved_effort":  resolvedEffort,
 	}, agentEvt.ID)
 
 	// 9. Call the provider with timeout
@@ -419,15 +427,16 @@ func (r *Runner) Run() (*RunResult, error) {
 	defer cancel()
 
 	genReq := provider.GenerateRequest{
-		RunID:         r.runID,
-		CorrelationID: r.correlationID,
-		Agent:         r.config.Agent,
-		Project:       r.config.Project,
-		Task:          r.config.Task,
-		Prompt:        promptContent,
-		Model:         r.config.Model,
-		Temperature:   r.config.Temperature,
-		MaxTokens:     r.config.MaxTokens,
+		RunID:           r.runID,
+		CorrelationID:   r.correlationID,
+		Agent:           r.config.Agent,
+		Project:         r.config.Project,
+		Task:            r.config.Task,
+		Prompt:          promptContent,
+		Model:           r.config.Model,
+		Temperature:     r.config.Temperature,
+		MaxTokens:       r.config.MaxTokens,
+		ReasoningEffort: r.config.ReasoningEffort,
 	}
 
 	genResp, err := r.config.Provider.Generate(ctx, genReq)
@@ -453,12 +462,19 @@ func (r *Runner) Run() (*RunResult, error) {
 
 	// 10. LLM succeeded — emit llm.completed
 	llmCompletedEvt := r.emitWithParent(event.V2EventTypes.LLMCompleted, "prizm-cli", map[string]any{
-		"model":         genResp.Model,
-		"provider":      genResp.Provider,
-		"latency_ms":    genResp.LatencyMS,
-		"prompt_tokens": genResp.PromptTokens,
-		"output_tokens": genResp.OutputTokens,
-		"text_length":   len(genResp.Text),
+		"model":            genResp.Model,
+		"provider":         genResp.Provider,
+		"latency_ms":       genResp.LatencyMS,
+		"prompt_tokens":    genResp.PromptTokens,
+		"output_tokens":    genResp.OutputTokens,
+		"text_length":      len(genResp.Text),
+		"requested_effort": r.config.ReasoningEffort,
+		"resolved_effort":  resolvedEffort,
+		// provider-confirmed observable (Batch 7 §1): nonzero thinking_chars
+		// corroborates the effort CHANGED server behavior. Absence is recorded
+		// as 0; never infer effect from HTTP status alone.
+		"thinking_chars":  genResp.ThinkingChars,
+		"effort_observed": genResp.EffortObserved,
 	}, llmReqEvt.ID)
 
 	// 10b. V3: Parse LLM output for tool requests
@@ -1218,5 +1234,71 @@ func (r *Runner) appendEventsToFile(runDir string) {
 				log.Printf("prizm: failed to write event %s: %v", evt.ID, err)
 			}
 		}
+	}
+}
+
+// resolveReasoningEffort maps a requested reasoning effort to the value sent on
+// the wire, mirroring internal/provider/ollama/chat.go's model contracts so the
+// CLI single-shot path and the chat path behave identically:
+//   - glm-5.3-family models: exact-allowlist low|high|max; default low; any
+//     other requested value is REJECTED here (fail closed before any network
+//     call) instead of silently degrading.
+//   - other models: the effort is passed through to the provider (Ollama
+//     accepts string think levels for reasoning-hybrid models); empty
+//     string resolves to "" (provider default / thinking disabled per the
+//     ollama Generate path).
+//
+// Resolved values are recorded in llm.requested/llm.completed payloads, so
+// callers can verify propagation from durable events without inferring.
+func resolveReasoningEffort(model, requested string) string {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return ""
+	}
+	if isGLM53FamilyModel(model) {
+		switch requested {
+		case "low", "high", "max":
+			return requested
+		default:
+			// Unreachable through the CLI when validateReasoningEffort ran, but
+			// kept as a second line of defense for other RunConfig callers.
+			return "invalid:" + requested
+		}
+	}
+	return requested
+}
+
+// isGLM53FamilyModel mirrors ollama's isGLM53Cloud allowlist (kept local to
+// avoid an import cycle runner → provider/ollama; both must stay in sync).
+func isGLM53FamilyModel(model string) bool {
+	switch strings.ToLower(strings.TrimSpace(model)) {
+	case "glm-5.3:cloud", "glm-5.3-flash:cloud":
+		return true
+	default:
+		return false
+	}
+}
+
+// validateReasoningEffort rejects unsupported CLI requests before a run
+// starts, so unsupported settings fail safely with a clear operator error
+// rather than an HTTP-shape surprise mid-run. GLM-5.3-family: low|high|max.
+// Other models: only syntax is checked here (effort names are model-side
+// contracts; Ollama accepts arbitrary string levels and reports errors).
+func ValidateReasoningEffort(model, requested string) error {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return nil
+	}
+	switch strings.ToLower(model) {
+	case "glm-5.3:cloud", "glm-5.3-flash:cloud":
+		if requested != "low" && requested != "high" && requested != "max" {
+			return fmt.Errorf("reasoning effort %q is not supported by %s (want low, high, or max)", requested, model)
+		}
+		return nil
+	default:
+		if requested == "true" || requested == "false" {
+			return fmt.Errorf("reasoning effort %q is not a named level (use low, high, or max; thinking on/off is provider-internal)", requested)
+		}
+		return nil
 	}
 }

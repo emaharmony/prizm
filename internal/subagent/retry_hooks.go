@@ -102,6 +102,12 @@ type SafeFailureError struct {
 	Tool            string
 	RetryAfterDelay time.Duration
 	ProviderStatus  int
+	// DiagRule/DiagDetail carry an optional bounded structural diagnostic for
+	// invalid_proposal_diff (Option A): allowlisted rule IDs plus one sentence
+	// of counts/markers derived from diff syntax only. Never raw error text,
+	// file content, or provider output.
+	DiagRule   string
+	DiagDetail string
 }
 
 func (e *SafeFailureError) Error() string {

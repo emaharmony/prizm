@@ -65,6 +65,7 @@ import (
 	"github.com/emaharmony/prizm/internal/provider/mock"
 	"github.com/emaharmony/prizm/internal/provider/ollama"
 	"github.com/emaharmony/prizm/internal/provider/openai"
+	"github.com/emaharmony/prizm/internal/run"
 	"github.com/emaharmony/prizm/internal/version"
 )
 
@@ -88,6 +89,7 @@ func main() {
 	timeoutFlag := runCmd.Duration("timeout", 20*time.Minute, "LLM request timeout")
 	dryRunPrompt := runCmd.Bool("dry-run-prompt", false, "Build prompt and artifacts but skip LLM call")
 	ollamaURL := runCmd.String("ollama-url", "", "Ollama base URL (default: OLLAMA_BASE_URL env, then http://localhost:11434)")
+	reasoningEffortFlag := runCmd.String("reasoning-effort", "", "Model thinking level: low, high, or max (empty = provider default; unsupported levels are rejected explicitly)")
 
 	// OpenClaw config flags (V18)
 	fromConfig := runCmd.Bool("from-config", false, "Load provider configuration from OpenClaw config")
@@ -115,6 +117,13 @@ func main() {
 		return
 	case "run":
 		runCmd.Parse(os.Args[2:])
+		// Fail closed on unsupported reasoning levels BEFORE any provider or
+		// network work (R9: HTTP 200 alone does not establish that reasoning
+		// changed; invalid names must never silently degrade).
+		if err := run.ValidateReasoningEffort(*modelFlag, *reasoningEffortFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 
 		// Resolve provider — either from OpenClaw config or manual flags
 		var p provider.Provider
@@ -237,6 +246,7 @@ func main() {
 			MaxTokens:        *maxTokensFlag,
 			Timeout:          *timeoutFlag,
 			DryRunPrompt:     *dryRunPrompt,
+			ReasoningEffort:  *reasoningEffortFlag,
 		})
 	case "tool":
 		if len(os.Args) < 3 {

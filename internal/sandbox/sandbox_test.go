@@ -19,8 +19,26 @@ import (
 	"github.com/emaharmony/prizm/internal/gitx"
 )
 
+// osTempDir is a symlink-free replacement for t.TempDir().
+//
+// macOS returns /var/folders/... from t.TempDir(); every path under it
+// traverses the /var -> private/var symlink. canonicalPathNoLinks
+// intentionally rejects such paths (the sandbox must never adopt a root
+// whose canonical form passes through links), which fails three tests on
+// darwin even though the production behavior is correct. On darwin this
+// helper pins TMPDIR to the already-resolved /private/tmp parent so
+// created paths contain no symlink components. Other platforms: unchanged.
+func osTempDir(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		return t.TempDir()
+	}
+	t.Setenv("TMPDIR", "/private/tmp")
+	return t.TempDir()
+}
+
 func TestSnapshotTrackedCopiesOnlyAllowlistedRegularSource(t *testing.T) {
-	source := t.TempDir()
+	source := osTempDir(t)
 	cleanTempGitObjectsOnWindows(t, source)
 	for _, path := range []string{"main.go", ".env", "prizm.yaml", "config.json", "credentials/token.txt", ".prizm/state.json", "id_rsa", "certs/client.pem", ".npmrc", ".docker/config.json"} {
 		full := filepath.Join(source, filepath.FromSlash(path))
@@ -35,7 +53,7 @@ func TestSnapshotTrackedCopiesOnlyAllowlistedRegularSource(t *testing.T) {
 	git(t, source, "-c", "user.name=Sandbox Test", "-c", "user.email=sandbox@example.invalid", "add", "--all")
 	git(t, source, "-c", "user.name=Sandbox Test", "-c", "user.email=sandbox@example.invalid", "commit", "--quiet", "-m", "fixture")
 
-	destination := filepath.Join(t.TempDir(), "workspace")
+	destination := filepath.Join(osTempDir(t), "workspace")
 	if err := os.Mkdir(destination, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +129,7 @@ func TestSnapshotRejectsWindowsInvalidCharacters(t *testing.T) {
 	}
 	for _, name := range []string{"bad<name", "bad>name", `bad"name`, "bad|name", "bad?name", "bad*name", "bad\x01name", "bad\x7fname"} {
 		t.Run(name, func(t *testing.T) {
-			source := t.TempDir()
+			source := osTempDir(t)
 			cleanTempGitObjectsOnWindows(t, source)
 			if err := os.WriteFile(filepath.Join(source, name), []byte("unsafe"), 0600); err != nil {
 				t.Fatal(err)
@@ -119,7 +137,7 @@ func TestSnapshotRejectsWindowsInvalidCharacters(t *testing.T) {
 			git(t, source, "init", "--quiet")
 			git(t, source, "-c", "user.name=Sandbox Test", "-c", "user.email=sandbox@example.invalid", "add", "--all")
 			git(t, source, "-c", "user.name=Sandbox Test", "-c", "user.email=sandbox@example.invalid", "commit", "--quiet", "-m", "fixture")
-			if _, err := snapshotTracked(context.Background(), source, t.TempDir(), withDefaults(Config{})); err == nil {
+			if _, err := snapshotTracked(context.Background(), source, osTempDir(t), withDefaults(Config{})); err == nil {
 				t.Fatalf("Windows-invalid tracked path %q must be rejected", name)
 			}
 		})
@@ -130,7 +148,7 @@ func TestSnapshotRejectsBackslashTraversalNameOnUnix(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows cannot create a filename containing backslashes")
 	}
-	source := t.TempDir()
+	source := osTempDir(t)
 	cleanTempGitObjectsOnWindows(t, source)
 	if err := os.WriteFile(filepath.Join(source, `..\escape`), []byte("unsafe"), 0600); err != nil {
 		t.Fatal(err)
@@ -138,7 +156,7 @@ func TestSnapshotRejectsBackslashTraversalNameOnUnix(t *testing.T) {
 	git(t, source, "init", "--quiet")
 	git(t, source, "-c", "user.name=Sandbox Test", "-c", "user.email=sandbox@example.invalid", "add", "--all")
 	git(t, source, "-c", "user.name=Sandbox Test", "-c", "user.email=sandbox@example.invalid", "commit", "--quiet", "-m", "fixture")
-	if _, err := snapshotTracked(context.Background(), source, t.TempDir(), withDefaults(Config{})); err == nil {
+	if _, err := snapshotTracked(context.Background(), source, osTempDir(t), withDefaults(Config{})); err == nil {
 		t.Fatal("backslash path must be rejected before it enters a portable review archive")
 	}
 }
@@ -149,7 +167,7 @@ func TestSnapshotRejectsTrailingDotAndSpacePaths(t *testing.T) {
 	}
 	for _, name := range []string{".. ", "...", "name."} {
 		t.Run(name, func(t *testing.T) {
-			source := t.TempDir()
+			source := osTempDir(t)
 			cleanTempGitObjectsOnWindows(t, source)
 			if err := os.WriteFile(filepath.Join(source, name), []byte("unsafe"), 0600); err != nil {
 				t.Fatal(err)
@@ -157,7 +175,7 @@ func TestSnapshotRejectsTrailingDotAndSpacePaths(t *testing.T) {
 			git(t, source, "init", "--quiet")
 			git(t, source, "-c", "user.name=Sandbox Test", "-c", "user.email=sandbox@example.invalid", "add", "--all")
 			git(t, source, "-c", "user.name=Sandbox Test", "-c", "user.email=sandbox@example.invalid", "commit", "--quiet", "-m", "fixture")
-			if _, err := snapshotTracked(context.Background(), source, t.TempDir(), withDefaults(Config{})); err == nil {
+			if _, err := snapshotTracked(context.Background(), source, osTempDir(t), withDefaults(Config{})); err == nil {
 				t.Fatalf("non-portable tracked path %q must be rejected", name)
 			}
 		})
@@ -167,7 +185,7 @@ func TestSnapshotRejectsTrailingDotAndSpacePaths(t *testing.T) {
 func TestSnapshotRejectsGitIndexVisibilityFlags(t *testing.T) {
 	for _, flag := range []string{"--assume-unchanged", "--skip-worktree"} {
 		t.Run(flag, func(t *testing.T) {
-			source := t.TempDir()
+			source := osTempDir(t)
 			cleanTempGitObjectsOnWindows(t, source)
 			if err := os.WriteFile(filepath.Join(source, "tracked.txt"), []byte("original"), 0600); err != nil {
 				t.Fatal(err)
@@ -179,7 +197,7 @@ func TestSnapshotRejectsGitIndexVisibilityFlags(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(source, "tracked.txt"), []byte("changed behind index flag"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := snapshotTracked(context.Background(), source, t.TempDir(), withDefaults(Config{})); err == nil {
+			if _, err := snapshotTracked(context.Background(), source, osTempDir(t), withDefaults(Config{})); err == nil {
 				t.Fatal("hidden tracked modification must be rejected")
 			}
 		})
@@ -187,7 +205,7 @@ func TestSnapshotRejectsGitIndexVisibilityFlags(t *testing.T) {
 }
 
 func TestSnapshotFailsClosedOnUntrackedOrLinkedSource(t *testing.T) {
-	source := t.TempDir()
+	source := osTempDir(t)
 	cleanTempGitObjectsOnWindows(t, source)
 	if err := os.WriteFile(filepath.Join(source, "tracked.txt"), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
@@ -198,13 +216,13 @@ func TestSnapshotFailsClosedOnUntrackedOrLinkedSource(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "untracked.txt"), []byte("secret"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := snapshotTracked(context.Background(), source, t.TempDir(), withDefaults(Config{})); err == nil {
+	if _, err := snapshotTracked(context.Background(), source, osTempDir(t), withDefaults(Config{})); err == nil {
 		t.Fatal("untracked source state must fail closed")
 	}
 }
 
 func TestSnapshotRejectsTrackedSymlink(t *testing.T) {
-	source := t.TempDir()
+	source := osTempDir(t)
 	cleanTempGitObjectsOnWindows(t, source)
 	if err := os.WriteFile(filepath.Join(source, "target.txt"), []byte("target"), 0600); err != nil {
 		t.Fatal(err)
@@ -215,7 +233,7 @@ func TestSnapshotRejectsTrackedSymlink(t *testing.T) {
 	git(t, source, "init", "--quiet")
 	git(t, source, "-c", "user.name=Sandbox Test", "-c", "user.email=sandbox@example.invalid", "add", "--all")
 	git(t, source, "-c", "user.name=Sandbox Test", "-c", "user.email=sandbox@example.invalid", "commit", "--quiet", "-m", "fixture")
-	destination := t.TempDir()
+	destination := osTempDir(t)
 	if _, err := snapshotTracked(context.Background(), source, destination, withDefaults(Config{})); err == nil {
 		t.Fatal("tracked symlinks must not enter the sandbox snapshot")
 	}
@@ -224,7 +242,7 @@ func TestSnapshotRejectsTrackedSymlink(t *testing.T) {
 func TestRunArgsEnforceContainerBoundary(t *testing.T) {
 	s := &Session{
 		config:    withDefaults(Config{Image: "registry.example.invalid/prizm@sha256:" + strings.Repeat("a", 64)}),
-		workspace: filepath.Join(t.TempDir(), "workspace"),
+		workspace: filepath.Join(osTempDir(t), "workspace"),
 	}
 	args := strings.Join(s.runArgs("prizm-sandbox-test", "make test"), "\n")
 	for _, required := range []string{"--tmpfs=/workspace:rw,nosuid,nodev,mode=1777,size=536870912,nr_inodes=80100", "--tmpfs=/tmp:rw,noexec,nosuid,nodev,mode=1777,size=702169088,nr_inodes=1024"} {
@@ -319,7 +337,7 @@ func TestExtractBoundedTarRejectsLinksTraversalAndOversize(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			archivePath := writeTarFixture(t, tc.header, tc.data)
-			dest := t.TempDir()
+			dest := osTempDir(t)
 			cfg := withDefaults(Config{MaxBytes: 8})
 			if err := extractBoundedTar(archivePath, dest, cfg); err == nil {
 				t.Fatal("unsafe tar entry should be rejected")
@@ -329,14 +347,14 @@ func TestExtractBoundedTarRejectsLinksTraversalAndOversize(t *testing.T) {
 }
 
 func TestCanonicalSandboxRootsRejectOverlapAndLinkedParents(t *testing.T) {
-	source := t.TempDir()
+	source := osTempDir(t)
 	if pathsOverlap(filepath.Join(source, "sandbox"), source) == false || !pathsOverlap(filepath.Dir(source), source) {
 		t.Fatal("ancestor/descendant paths must overlap")
 	}
 	if _, err := canonicalPathNoLinks(source, true); err != nil {
 		t.Fatalf("real source path rejected: %v", err)
 	}
-	link := filepath.Join(t.TempDir(), "linked")
+	link := filepath.Join(osTempDir(t), "linked")
 	if err := os.Symlink(source, link); err != nil {
 		t.Skipf("symlink creation unavailable: %v", err)
 	}
@@ -346,7 +364,7 @@ func TestCanonicalSandboxRootsRejectOverlapAndLinkedParents(t *testing.T) {
 }
 
 func TestStaleTaskRootReaperPreservesFreshAndLockedRoots(t *testing.T) {
-	workRoot := t.TempDir()
+	workRoot := osTempDir(t)
 	stale := filepath.Join(workRoot, "task-stale")
 	fresh := filepath.Join(workRoot, "task-fresh")
 	active := filepath.Join(workRoot, "task-active")
@@ -389,7 +407,7 @@ func TestStaleTaskRootReaperPreservesFreshAndLockedRoots(t *testing.T) {
 }
 
 func TestPeriodicReaperIncludesStaleTaskRoots(t *testing.T) {
-	workRoot := t.TempDir()
+	workRoot := osTempDir(t)
 	stale := filepath.Join(workRoot, "task-stale-periodic")
 	if err := os.Mkdir(stale, 0700); err != nil {
 		t.Fatal(err)
@@ -407,7 +425,7 @@ func TestPeriodicReaperIncludesStaleTaskRoots(t *testing.T) {
 }
 
 func TestSandboxLeaseExcludesConcurrentReaper(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "task", ".lease")
+	path := filepath.Join(osTempDir(t), "task", ".lease")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +445,7 @@ func TestSandboxLeaseExcludesConcurrentReaper(t *testing.T) {
 }
 
 func TestArtifactQuotaExpiresOnlyOldReviewArtifacts(t *testing.T) {
-	root := t.TempDir()
+	root := osTempDir(t)
 	old := filepath.Join(root, "review-old")
 	fresh := filepath.Join(root, "review-fresh")
 	for _, path := range []string{old, fresh} {
@@ -459,7 +477,7 @@ func TestArtifactQuotaExpiresOnlyOldReviewArtifacts(t *testing.T) {
 }
 
 func TestArtifactQuotaReclaimsOnlyStaleInvalidReservations(t *testing.T) {
-	root := t.TempDir()
+	root := osTempDir(t)
 	marker := filepath.Join(root, "reserve-abandoned")
 	if err := os.WriteFile(marker, []byte(`{"partial":`), 0600); err != nil {
 		t.Fatal(err)
@@ -504,7 +522,7 @@ func TestArtifactQuotaReclaimsOnlyStaleInvalidReservations(t *testing.T) {
 }
 
 func TestArtifactReservationsRemainWithinQuotaAcrossConcurrentCallers(t *testing.T) {
-	root := t.TempDir()
+	root := osTempDir(t)
 	const workers = 8
 	start := make(chan struct{})
 	results := make(chan *artifactReservation, workers)
@@ -541,11 +559,11 @@ func TestArtifactReservationsRemainWithinQuotaAcrossConcurrentCallers(t *testing
 }
 
 func TestOpenRejectsOverlappingSandboxRootsBeforeRuntime(t *testing.T) {
-	source := t.TempDir()
+	source := osTempDir(t)
 	for _, roots := range []struct{ work, artifact string }{
-		{work: filepath.Join(source, "sandbox"), artifact: filepath.Join(t.TempDir(), "artifacts")},
-		{work: filepath.Dir(source), artifact: filepath.Join(t.TempDir(), "artifacts")},
-		{work: filepath.Join(t.TempDir(), "sandbox"), artifact: filepath.Join(source, "artifacts")},
+		{work: filepath.Join(source, "sandbox"), artifact: filepath.Join(osTempDir(t), "artifacts")},
+		{work: filepath.Dir(source), artifact: filepath.Join(osTempDir(t), "artifacts")},
+		{work: filepath.Join(osTempDir(t), "sandbox"), artifact: filepath.Join(source, "artifacts")},
 	} {
 		provider := NewProvider(Config{Image: "registry.example.invalid/prizm@sha256:" + strings.Repeat("a", 64), WorkRoot: roots.work, ArtifactRoot: roots.artifact})
 		if _, err := provider.Open(context.Background(), source); err == nil {
@@ -558,9 +576,9 @@ func TestOpenRejectsOverlappingSandboxRootsBeforeRuntime(t *testing.T) {
 }
 
 func TestExportArtifactIsReviewOnlyAndSurvivesSessionClose(t *testing.T) {
-	root := t.TempDir()
+	root := osTempDir(t)
 	workspace := filepath.Join(root, "workspace")
-	artifactRoot := filepath.Join(t.TempDir(), "artifacts")
+	artifactRoot := filepath.Join(osTempDir(t), "artifacts")
 	if err := os.Mkdir(workspace, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -614,7 +632,7 @@ func TestExportArtifactRejectsTrailingDotSpacePath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows normalizes trailing dots and spaces in filenames")
 	}
-	root := t.TempDir()
+	root := osTempDir(t)
 	workspace := filepath.Join(root, "workspace")
 	if err := os.Mkdir(workspace, 0700); err != nil {
 		t.Fatal(err)
@@ -622,7 +640,7 @@ func TestExportArtifactRejectsTrailingDotSpacePath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, ".. "), []byte("unsafe"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s := &Session{root: root, workspace: workspace, artifactRoot: filepath.Join(t.TempDir(), "artifacts"), config: withDefaults(Config{})}
+	s := &Session{root: root, workspace: workspace, artifactRoot: filepath.Join(osTempDir(t), "artifacts"), config: withDefaults(Config{})}
 	if _, err := s.ExportArtifact(); err == nil {
 		t.Fatal("unportable path must be rejected before export")
 	}
@@ -630,13 +648,13 @@ func TestExportArtifactRejectsTrailingDotSpacePath(t *testing.T) {
 
 func TestPinnedImageRequiredBeforeRuntime(t *testing.T) {
 	p := NewProvider(Config{Image: "latest"})
-	if _, err := p.Open(context.Background(), t.TempDir()); err == nil || !strings.Contains(err.Error(), "sha256 digest") {
+	if _, err := p.Open(context.Background(), osTempDir(t)); err == nil || !strings.Contains(err.Error(), "sha256 digest") {
 		t.Fatalf("unpinned image should be rejected before runtime access, got %v", err)
 	}
 }
 
 func TestBuildReviewPatchPlansAddModifyDeleteFromCleanBase(t *testing.T) {
-	root := t.TempDir()
+	root := osTempDir(t)
 	baseline := filepath.Join(root, "baseline")
 	workspace := filepath.Join(root, "workspace")
 	repo := filepath.Join(root, "repo")
@@ -707,7 +725,7 @@ func TestReviewPatchRejectsBinaryChanges(t *testing.T) {
 		{name: "control byte", data: []byte{'a', 0x01, 'b'}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
+			root := osTempDir(t)
 			baseline := filepath.Join(root, "baseline")
 			workspace := filepath.Join(root, "workspace")
 			if err := os.MkdirAll(baseline, 0700); err != nil {
@@ -747,7 +765,7 @@ func TestBoundedReviewOutputStopsRetainingBytesPastLimit(t *testing.T) {
 
 func TestReviewPatchBindsOnlyOriginalCleanSourceBase(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
+	root := osTempDir(t)
 	source := filepath.Join(root, "source")
 	baselineRoot := filepath.Join(root, "baseline")
 	workspace := filepath.Join(root, "workspace")
@@ -814,7 +832,7 @@ func git(t *testing.T, dir string, args ...string) {
 
 func writeTarFixture(t *testing.T, header tar.Header, data string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "fixture.tar")
+	path := filepath.Join(osTempDir(t), "fixture.tar")
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)

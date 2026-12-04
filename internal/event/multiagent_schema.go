@@ -152,6 +152,10 @@ func init() {
 		Required: []string{"run_id", "workflow_id", "status", "reason"},
 		Optional: []string{"terminal_condition"},
 	}
+	Schemas[EventMultiAgentMutationReconciled] = Schema{
+		Required: []string{"run_id", "execution_key", "role", "reconciliation", "proposals"},
+		Optional: []string{"role_report_missing"},
+	}
 	for _, eventType := range []string{EventValidationStarted, EventValidationCompleted, EventValidationFailed} {
 		Schemas[eventType] = Schema{
 			Required: []string{"run_id", "workflow_id", "role", "profile", "status"},
@@ -187,5 +191,10 @@ func init() {
 			Required: []string{"run_id", "trigger"},
 			Optional: []string{"role", "verdict", "confidence", "reason", "status"},
 		}
+	}
+
+	Schemas[EventMultiAgentRoleTurnUsage] = Schema{
+		Required: []string{"run_id", "workflow_id", "role", "attempt_id", "turn", "stage", "model", "usage_known"},
+		Optional: []string{"requested_effort", "resolved_effort", "prompt_tokens", "completion_tokens", "latency_ms", "tool_turn", "retry_reason", "unknown_usage"},
 	}
 }

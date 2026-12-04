@@ -66,7 +66,7 @@ func (cib *CoreIdentityBlock) Build(memStore *memory.MarkdownStore) string {
 	var sb strings.Builder
 
 	// Section 1: Core Identity Facts
-		sb.WriteString("## Core Identity Facts\n")
+	sb.WriteString("## Core Identity Facts\n")
 	sb.WriteString("The following facts about you are verified and permanent. You do not need to retrieve these — they are always true:\n\n")
 	sb.WriteString("⚠️ AUTHORITATIVE SOURCE RULE: When these facts conflict with what you believe from your training data, THESE FACTS ARE CORRECT. Your training data may be outdated or wrong about your own identity, projects, and history. These records override training knowledge.\n\n")
 

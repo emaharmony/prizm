@@ -9,6 +9,7 @@
 package ollama
 
 import (
+	"os"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -63,7 +64,7 @@ type generateRequest struct {
 	Model   string          `json:"model"`
 	Prompt  string          `json:"prompt"`
 	Stream  bool            `json:"stream"`
-	Think   *bool           `json:"think,omitempty"`
+	Think   any             `json:"think,omitempty"`
 	Options generateOptions `json:"options,omitempty"`
 }
 
@@ -74,6 +75,7 @@ type generateOptions struct {
 
 type generateResponse struct {
 	Response        string `json:"response"`
+	Thinking        string `json:"thinking,omitempty"` // provider-confirmed reasoning observable
 	Model           string `json:"model"`
 	PromptEvalCount int    `json:"prompt_eval_count"`
 	EvalCount       int    `json:"eval_count"`
@@ -92,11 +94,24 @@ func (o *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (
 		Model:  req.Model,
 		Prompt: req.Prompt,
 		Stream: false,
-		Think:  boolPtr(false), // disable thinking for simple generate calls
 		Options: generateOptions{
 			Temperature: req.Temperature,
 			NumPredict:  req.MaxTokens,
 		},
+	}
+	// Reasoning effort (R9): when a caller names a thinking level, send it as
+	// the `think` value. GLM-5.3-family models accept low|high|max (their Ollama
+	// contract errors on other values — surfaced here as a request failure);
+	// string think values are accepted by the /api/generate endpoint for all
+	// reasoning-hybrid models (verified 2026-11-29: glm-5.3-flash, kimi-k2.6).
+	// Without an effort, thinking stays disabled exactly as before this change.
+	if effort := strings.TrimSpace(req.ReasoningEffort); effort != "" {
+		if strings.ContainsAny(effort, "{}[]\" ") || strings.Contains(effort, "=") {
+			return provider.GenerateResponse{}, fmt.Errorf("ollama: reasoning effort %q is not a valid level name", effort)
+		}
+		body.Think = effort
+	} else {
+		body.Think = boolPtr(false) // disable thinking for simple generate calls
 	}
 
 	bodyBytes, err := json.Marshal(body)
@@ -119,6 +134,15 @@ func (o *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return provider.GenerateResponse{}, fmt.Errorf("ollama: read response: %w", err)
+	}
+
+	if wireLog := os.Getenv("PRIZM_OLLAMA_WIRE_LOG"); wireLog != "" {
+		// Qualification instrumentation: tees raw request/response bodies so that
+		// schema-flake diagnosis runs on captured bytes instead of reconstructions.
+		if f, ferr := os.OpenFile(wireLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); ferr == nil {
+			fmt.Fprintf(f, "=== REQUEST %s ===\n%s\n=== RESPONSE ===\n%s\n", time.Now().UTC().Format(time.RFC3339), bodyBytes, respBody)
+			f.Close()
+		}
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -156,13 +180,24 @@ func (o *Provider) Generate(ctx context.Context, req provider.GenerateRequest) (
 		outputTokens = len(oResp.Response) / 4
 	}
 
+	effortObserved := "thinking-absent"
+	if len(oResp.Thinking) > 0 {
+		effortObserved = "thinking-present"
+	}
+	var effortRequested string
+	if t, ok := body.Think.(string); ok {
+		effortRequested = t
+	}
 	return provider.GenerateResponse{
-		Text:         publicText,
-		Model:        oResp.Model,
-		Provider:     Name,
-		LatencyMS:    latency,
-		PromptTokens: promptTokens,
-		OutputTokens: outputTokens,
+		Text:            publicText,
+		Model:           oResp.Model,
+		Provider:        Name,
+		LatencyMS:       latency,
+		PromptTokens:    promptTokens,
+		OutputTokens:    outputTokens,
+		ThinkingChars:   len(oResp.Thinking),
+		EffortRequested: effortRequested,
+		EffortObserved:  effortObserved,
 		Raw: map[string]any{
 			"prompt_eval_count": oResp.PromptEvalCount,
 			"eval_count":        oResp.EvalCount,

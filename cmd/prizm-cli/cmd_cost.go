@@ -41,7 +41,14 @@ func runCostCommand(args []string) error {
 	fmt.Printf("Run: %s\n", report.RunID)
 	fmt.Printf("Total tokens: %d (prompt: %d, completion: %d)\n",
 		report.TotalTokens, report.PromptTokens, report.CompletionTokens)
-	fmt.Printf("Estimated cost: $%.6f\n", report.EstimatedCostUsd)
+	// Unknown pricing is NEVER free (Batch 7 §1): surface UNKNOWN instead of a
+	// misleading $0.00 when any counted volume lacked pricing data.
+	if report.UnpricedTokens > 0 {
+		fmt.Printf("Estimated cost: UNKNOWN (no pricing data for %d of %d tokens; $%.6f from priced volume)\n",
+			report.UnpricedTokens, report.TotalTokens, report.EstimatedCostUsd)
+	} else {
+		fmt.Printf("Estimated cost: $%.6f\n", report.EstimatedCostUsd)
+	}
 	fmt.Print(formatCostBudgetLines(report))
 	fmt.Printf("Events: %d\n", report.EventCount)
 

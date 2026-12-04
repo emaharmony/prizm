@@ -26,6 +26,15 @@ func TestMalformedProposalDiffIsCorrectableButCoverageScopeIsNot(t *testing.T) {
 		if !errors.As(err, &typed) {
 			t.Fatalf("parser boundary lost typed category: %T", err)
 		}
+		// Batch 8 Option A: the correction path must carry the bounded structural
+		// diagnostic through SafeFailureError.
+		var diag *diagnosedProposalDiff
+		if !errors.As(err, &diag) || diag.Rule == "" {
+			t.Fatalf("diagnostic not attached: %T", err)
+		}
+		if failure.DiagRule != diag.Rule || failure.DiagDetail == "" {
+			t.Fatalf("SafeFailureError diagnostic missing: rule=%q detail=%q", failure.DiagRule, failure.DiagDetail)
+		}
 	}
 
 	patch := "diff --git a/missing.txt b/missing.txt\n--- a/missing.txt\n+++ b/missing.txt\n@@ -1 +1 @@\n-old\n+new\n"

@@ -226,7 +226,16 @@ func (b *subAgentBackend) Bind(rt subagent.AgentRuntime) (subagent.LLMFunc, suba
 			execInput[key] = value
 		}
 		if toolName == "apply_patch_proposal" {
-			execInput, err = subagent.NormalizeApplyPatchInput(ctx, rt.WorkDir, execInput)
+			if _, isEdit := execInput["edits"]; isEdit {
+				// Native-edit lane (Batch 11, opt-in): structured edit intent.
+				// Outside the explicit flag the lane stays denied (default).
+				if os.Getenv("PRIZM_SUBAGENT_NATIVE_EDIT") != "1" {
+					return "", &subagent.SafeFailureError{Code: "malformed_tool_input", Tool: toolName}
+				}
+				execInput, err = subagent.NormalizeEditIntentInput(ctx, rt.WorkDir, execInput)
+			} else {
+				execInput, err = subagent.NormalizeApplyPatchInput(ctx, rt.WorkDir, execInput)
+			}
 			if err != nil {
 				return "", &subagent.CorrectableToolError{Code: "patch_validation_failed"}
 			}
@@ -497,11 +506,12 @@ func startSubAgentWorker(nc *nats.Conn, providers *provider.ProviderRegistry, ex
 		worktreeRoot = filepath.Join(root, ".prizm", "worktrees")
 	}
 	backend := &subAgentBackend{providers: providers, exec: exec, toolReg: toolReg, protectedBranch: cfg.ProtectedBranch(), worktreeRoot: worktreeRoot, sandboxMode: os.Getenv("PRIZM_SUBAGENT_SANDBOX") == "oci"}
+	gatedBackend := maybeGateBackend(backend)
 	if len(eventSinkFactory) > 0 {
 		backend.SetToolEventSinkFactory(eventSinkFactory[0])
 	}
 	runner := subagent.NewLoopRunner(subagent.LoopRunnerConfig{
-		Backend: backend,
+		Backend: gatedBackend,
 		// Per-agent tool scoping: keep each sub-agent in its role lane (only
 		// "code"-capable agents may mutate/git-write/use MCP build tools).
 		Scope: subagent.DefaultToolScope(),

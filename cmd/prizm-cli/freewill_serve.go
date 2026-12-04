@@ -1055,6 +1055,7 @@ func (r *freewillServeRuntime) Close() {
 	subs, cancel, done := r.subs, r.cancel, r.done
 	r.subs, r.cancel, r.done = nil, nil, nil
 	r.mu.Unlock()
+<<<<<<< HEAD
 	if cancel != nil {
 		cancel()
 	}
@@ -1073,6 +1074,17 @@ func (r *freewillServeRuntime) Close() {
 	if r.relationshipConsent != nil && r.relationshipConsent.store != nil {
 		_ = r.relationshipConsent.store.Close()
 	}
+=======
+	if sub != nil {
+		_ = sub.Unsubscribe()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+>>>>>>> origin/staging
 	if r.events != nil {
 		_ = r.events.Close()
 	}

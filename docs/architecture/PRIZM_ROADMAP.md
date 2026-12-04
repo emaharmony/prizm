@@ -54,6 +54,8 @@ unreachable remote node) and a complete event trace for every outcome.
 | R7 | Recall skill versioning | Missing in Prizm | R5 skill-use path; Recall approved version API | Prizm resolves an approved immutable skill version, records it in run evidence, and supports a safe upgrade/rollback policy. |
 | R8 | Champion/challenger self-improvement | Partial | R1 evidence, R6/R7 provenance, approval policy | Evaluations detect a material regression, compare champion and challenger, generate a report and proposed patch, and wait for explicit user approval before creating a PR. |
 
+| R9 | Intelligence-aware task routing and model strength adjustment | Planned | R1 governed execution; R8 for adaptive promotion | Per-task model/reasoning/budget resolution, bounded escalation, real comparative evidence and safe cascade retirement. |
+
 ## Delivery Sequence
 
 1. **R1 foundation:** Connect each proposal to its exact approval ID and durable
@@ -76,10 +78,38 @@ unreachable remote node) and a complete event trace for every outcome.
    memory, and skill provenance created above. PR creation always remains a
    separately approved action.
 
+## Intelligence-Aware Task Routing (R9) — Planned
+
+**Status:** Planned; no implementation or acceptance gate claimed. This extends R1–R8 without changing their priority or Freewill safety gates.
+
+**Goal:** Replace the fixed OpenClaude → Mango → Junie → Lumi cascade with direct capability-based routing. Lumi retains one canonical identity; existing harnesses remain optional execution capabilities and the legacy cascade remains a rollback baseline until parity is demonstrated.
+
+### Requirements
+
+- Separate agent identity, reusable skills, model selection, reasoning effort and execution budgets. Prefer skills and deterministic tools over spawning additional agents.
+- Define provider-independent profiles: deterministic, quick, standard, advanced and deep. Resolve them per task against verified provider/model capabilities, including supported reasoning controls. Explicitly report unsupported settings; never silently substitute a more expensive model.
+- Route using task type, complexity, risk, tool requirements, availability and budget. Preserve task scope, approval identity and authorization across delegation and escalation.
+- Enforce context, token, time, tool-call and retry budgets through existing runtime controls; carry evidence forward on escalation rather than restarting discovery.
+- Record requested and resolved profile, model, reasoning settings, token usage, latency, retries, handoffs, cost (measured or estimated), validation and acceptance in durable events. Keep sensitive content out of telemetry.
+- Keep Lumi's personality and memory independent of model profiles. Use OpenClaw session overrides as a transitional experiment, not a requirement for Prizm's native design.
+- Investigate [Hurdle](https://github.com/togethercomputer/hurdle) as an optional external evaluation harness; verify runner compatibility and isolation before integration. Do not make it a core runtime dependency.
+
+### Delivery and acceptance
+
+| Slice | Deliverable | Gate |
+| --- | --- | --- |
+| R9-P0 | Audit current providers, routing, skills, budgets and cascade; define profile and capability contracts | Read-only inventory, verified model IDs and supported settings; no duplicated infrastructure |
+| R9-P1 | Deterministic profile resolution and explicit task overrides | Real provider traces show requested/resolved settings; unsupported profiles fail safely; existing workflows remain compatible |
+| R9-P2 | Capability routing, bounded escalation and budget enforcement | R1 governed execution and delegation evidence; no widened authority, duplicate effects or unbounded retries |
+| R9-P3 | Comparative evaluation and telemetry | Compare legacy cascade, direct routing and intelligence-aware routing on matched real tasks; record quality, total tokens, cost per accepted task, latency and startup overhead; validate UI with screenshots where applicable |
+| R9-P4 | Controlled promotion and optional adaptive recommendations | R8 evidence and approval policy; demonstrate equivalent or better acceptance with improved efficiency before retiring cascade; rollback tested |
+
+R9-P0 may proceed independently as read-only design work. Write-capable routing depends on verified R1 execution and event contracts; adaptive policy promotion depends on R8. Freewill may eventually request an intelligence profile, but cannot grant itself additional budget, permissions or approval. Keep adaptive routing opt-in and require human approval for significant policy changes.
+
 ## Experimental Freewill Program (FW) — Integrated Delivery Plan
 
 **Status: planned; feature disabled by default.** This FW track extends, and does
-not replace, priorities **R1–R8** above. R1 remains the current platform work
+not replace, priorities **R1–R9** above. R1 remains the current platform work
 priority; these FW slices are not proof that R1 or any 9/10 gate has passed.
 
 [Detailed Freewill implementation roadmap](FREEWILL_IMPLEMENTATION_ROADMAP.md)

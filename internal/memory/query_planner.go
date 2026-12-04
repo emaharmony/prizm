@@ -55,7 +55,7 @@ type QueryPlanConfig struct {
 func DefaultQueryPlanConfig() QueryPlanConfig {
 	return QueryPlanConfig{
 		Enabled:   true,
-		Model:     "deepseek-v4-flash:cloud",
+		Model:     "glm-5.3-flash:cloud",
 		OllamaURL: "http://localhost:11434",
 		Timeout:   300 * time.Second, // 5 min for local model cold starts
 		Fallback:  "heuristic",

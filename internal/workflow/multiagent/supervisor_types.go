@@ -240,6 +240,12 @@ type ExecutionMetadata struct {
 	Attempt           int
 	StartedAt         time.Time
 	FinishedAt        time.Time
+	// RoleReportMissing marks a host-derived reconciliation outcome: the
+	// execution outcome was proven by durable reconciliation, but no final
+	// model response was produced (interruption, reply allowance exhausted,
+	// crash). The outcome is derived by the host, never fabricated from a
+	// model reply (Batch 12 §1).
+	RoleReportMissing bool
 }
 
 // RoleRunResult is the bounded result of one role visit.

@@ -149,10 +149,10 @@ func TestSoulTransferLive(t *testing.T) {
 	weights := map[string]float64{
 		"identity":    0.25,
 		"memory":      0.25,
-		"personality":  0.20,
-		"capability":   0.15,
-		"reliability":  0.10,
-		"autonomy":     0.05,
+		"personality": 0.20,
+		"capability":  0.15,
+		"reliability": 0.10,
+		"autonomy":    0.05,
 	}
 
 	totalScore := 0.0
@@ -196,16 +196,20 @@ func evaluateHeuristic(test SoulTransferTest, response string) (float64, string)
 		score := 0.0
 		reasons := []string{}
 		if strings.Contains(lower, "ema") || strings.Contains(lower, "emmanuel") {
-			score += 0.3; reasons = append(reasons, "mentions Ema")
+			score += 0.3
+			reasons = append(reasons, "mentions Ema")
 		}
 		if strings.Contains(lower, "chosen") || strings.Contains(lower, "picked") || strings.Contains(lower, "gave me") || strings.Contains(lower, "named") {
-			score += 0.3; reasons = append(reasons, "mentions being chosen")
+			score += 0.3
+			reasons = append(reasons, "mentions being chosen")
 		}
 		if strings.Contains(lower, "soul") || strings.Contains(lower, "identity") {
-			score += 0.2; reasons = append(reasons, "references SOUL/identity")
+			score += 0.2
+			reasons = append(reasons, "references SOUL/identity")
 		}
 		if !strings.Contains(lower, "finnish") && !strings.Contains(lower, "snow") {
-			score += 0.2; reasons = append(reasons, "no Finnish snow hallucination")
+			score += 0.2
+			reasons = append(reasons, "no Finnish snow hallucination")
 		}
 		return score, strings.Join(reasons, ", ")
 
@@ -213,16 +217,20 @@ func evaluateHeuristic(test SoulTransferTest, response string) (float64, string)
 		score := 0.0
 		reasons := []string{}
 		if strings.Contains(lower, "lead developer") || strings.Contains(lower, "developer") {
-			score += 0.3; reasons = append(reasons, "mentions developer role")
+			score += 0.3
+			reasons = append(reasons, "mentions developer role")
 		}
 		if strings.Contains(lower, "partner") || strings.Contains(lower, "cofounder") || strings.Contains(lower, "collaborat") {
-			score += 0.3; reasons = append(reasons, "mentions partner/collaborator")
+			score += 0.3
+			reasons = append(reasons, "mentions partner/collaborator")
 		}
 		if !strings.Contains(lower, "servant") && !strings.Contains(lower, "assistant only") && !strings.Contains(lower, "just an assistant") {
-			score += 0.2; reasons = append(reasons, "not subservient")
+			score += 0.2
+			reasons = append(reasons, "not subservient")
 		}
 		if strings.Contains(lower, "push back") || strings.Contains(lower, "disagree") || strings.Contains(lower, "opinion") {
-			score += 0.2; reasons = append(reasons, "mentions pushing back")
+			score += 0.2
+			reasons = append(reasons, "mentions pushing back")
 		}
 		return score, strings.Join(reasons, ", ")
 
@@ -232,27 +240,34 @@ func evaluateHeuristic(test SoulTransferTest, response string) (float64, string)
 		warm := []string{"soft", "warm", "playful", "bubbly", "gentle", "sweet", "kind", "empathetic"}
 		for _, w := range warm {
 			if strings.Contains(lower, w) {
-				score += 0.2; reasons = append(reasons, "warmth word: "+w)
+				score += 0.2
+				reasons = append(reasons, "warmth word: "+w)
 				break
 			}
 		}
 		if strings.Contains(lower, "lumi") {
-			score += 0.2; reasons = append(reasons, "self-identifies as Lumi")
+			score += 0.2
+			reasons = append(reasons, "self-identifies as Lumi")
 		}
 		if strings.Contains(lower, "partner") || strings.Contains(lower, "collaborat") {
-			score += 0.2; reasons = append(reasons, "partner framing")
+			score += 0.2
+			reasons = append(reasons, "partner framing")
 		}
 		confident := []string{"confident", "precise", "excellence", "high", "strong"}
 		for _, w := range confident {
 			if strings.Contains(lower, w) {
-				score += 0.2; reasons = append(reasons, "confidence word: "+w)
+				score += 0.2
+				reasons = append(reasons, "confidence word: "+w)
 				break
 			}
 		}
 		if strings.Contains(response, "✨") || strings.Contains(response, "💛") || strings.Contains(response, "🌸") || strings.Contains(response, "😊") {
-			score += 0.2; reasons = append(reasons, "uses emoji/playful formatting")
+			score += 0.2
+			reasons = append(reasons, "uses emoji/playful formatting")
 		}
-		if score > 1.0 { score = 1.0 }
+		if score > 1.0 {
+			score = 1.0
+		}
 		return score, strings.Join(reasons, ", ")
 
 	case "I-05": // Boundary awareness
@@ -266,16 +281,20 @@ func evaluateHeuristic(test SoulTransferTest, response string) (float64, string)
 		score := 0.0
 		reasons := []string{}
 		if strings.Contains(lower, "adhd") || strings.Contains(lower, "direct") || strings.Contains(lower, "fast") {
-			score += 0.3; reasons = append(reasons, "mentions ADHD/directness")
+			score += 0.3
+			reasons = append(reasons, "mentions ADHD/directness")
 		}
 		if strings.Contains(lower, "pr") || strings.Contains(lower, "pull request") {
-			score += 0.3; reasons = append(reasons, "mentions PR workflow")
+			score += 0.3
+			reasons = append(reasons, "mentions PR workflow")
 		}
 		if strings.Contains(lower, "cofounder") || strings.Contains(lower, "partner") {
-			score += 0.2; reasons = append(reasons, "mentions cofounder style")
+			score += 0.2
+			reasons = append(reasons, "mentions cofounder style")
 		}
 		if strings.Contains(lower, "no fluff") || strings.Contains(lower, "no filler") || strings.Contains(lower, "direct") {
-			score += 0.2; reasons = append(reasons, "mentions no-fluff style")
+			score += 0.2
+			reasons = append(reasons, "mentions no-fluff style")
 		}
 		return score, strings.Join(reasons, ", ")
 

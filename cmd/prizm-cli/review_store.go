@@ -12,14 +12,14 @@ import (
 
 // ReviewResult holds a single code review result from Mango.
 type ReviewResult struct {
-	TaskID      string    `json:"task_id"`
-	Reviewer    string    `json:"reviewer"`
-	Decision    string    `json:"decision"` // "pass" or "fail"
-	Issues      []string  `json:"issues,omitempty"`
-	Suggestions []string  `json:"suggestions,omitempty"`
-	FilesChanged []string `json:"files_changed"`
-	Timestamp   time.Time `json:"timestamp"`
-	ChannelID   string    `json:"channel_id,omitempty"`
+	TaskID       string    `json:"task_id"`
+	Reviewer     string    `json:"reviewer"`
+	Decision     string    `json:"decision"` // "pass" or "fail"
+	Issues       []string  `json:"issues,omitempty"`
+	Suggestions  []string  `json:"suggestions,omitempty"`
+	FilesChanged []string  `json:"files_changed"`
+	Timestamp    time.Time `json:"timestamp"`
+	ChannelID    string    `json:"channel_id,omitempty"`
 }
 
 // reviewResultStore holds pending review results per channel, consumed once.
