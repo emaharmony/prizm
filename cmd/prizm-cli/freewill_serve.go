@@ -1058,9 +1058,13 @@ func (r *freewillServeRuntime) Close() {
 	if cancel != nil {
 		cancel()
 	}
-	for _, sub := range subs {
-		if sub != nil {
-			_ = sub.Unsubscribe()
+	if len(subs) == 1 && subs[0] != nil {
+		_ = subs[0].Unsubscribe() // compatibility: single-sub shutdown
+	} else {
+		for _, sub := range subs {
+			if sub != nil {
+				_ = sub.Unsubscribe()
+			}
 		}
 	}
 	if done != nil {

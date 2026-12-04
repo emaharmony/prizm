@@ -203,7 +203,7 @@ func startFreewillReferenceRunWithExecutionControl(ctx context.Context, runDir, 
 			!sameResourceNegotiationConfig(manifest.ResourceNegotiation, resourceNegotiation) {
 			return multiagent.FreewillExecutionResult{}, multiagent.ErrRequestIdentityConflict
 		}
-		runtime, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+		runtime, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 		if err != nil {
 			return multiagent.FreewillExecutionResult{}, err
 		}
@@ -259,7 +259,7 @@ func startFreewillReferenceRunWithExecutionControl(ctx context.Context, runDir, 
 	if err := writeReferenceManifest(runDir, manifest); err != nil {
 		return multiagent.FreewillExecutionResult{}, cleanupUnadmitted(err)
 	}
-	runtime, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+	runtime, err := openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 	if err != nil {
 		return multiagent.FreewillExecutionResult{}, cleanupUnadmitted(err)
 	}
@@ -402,7 +402,7 @@ func driveAcceptedFreewillReferenceRun(runDir, runID, configPath string, reconci
 	}
 	live, err := openLiveReferenceRuntime(runDir, configPath, manifest)
 	if err != nil {
-		live, err = openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil)
+		live, err = openReferenceRuntimeWithInteraction(runDir, manifest, unavailableRoleRunner{}, nil, nil, nil)
 		if err != nil {
 			log.Printf("[WARN] Freewill reference child %s runtime unavailable: %v", runID, err)
 			return
