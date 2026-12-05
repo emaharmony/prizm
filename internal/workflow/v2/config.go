@@ -72,6 +72,12 @@ type PhaseConfig struct {
 	Description   string   `json:"description"`
 	MaxIterations int      `json:"max_iterations"`
 	AllowedTools  []string `json:"allowed_tools"`
+	// StuckAfter caps consecutive gate failures with zero score progress for
+	// this phase (V60 stuck-phase guard). When exceeded, the engine emits
+	// phase.stuck and falls through to the phase fallback instead of
+	// iterating to the full budget against an unbeatable gate.
+	// 0 = use DefaultStuckAfter (12); negative = disabled for this phase.
+	StuckAfter   int                 `json:"stuck_after,omitempty"`
 	// MaxTokens caps this phase's prompt+completion tokens. When exceeded the
 	// phase stops iterating (phase.budget_exhausted) and falls through to its
 	// fallback handling — softer than the run-wide global.max_total_tokens,

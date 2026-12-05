@@ -12,6 +12,9 @@ func TestEngineRunZeroPhaseIterationsMeansUnlimitedAndInterruptible(t *testing.T
 		Name: "unlimited-default",
 		Phases: []PhaseConfig{{
 			Name: "PROBE", Type: "probe", MaxIterations: 0,
+			// StuckAfter: -1 disables the V60 stuck guard so the phase truly
+			// iterates until cancellation (the behavior this test pins).
+			StuckAfter: -1,
 			Gate: GateConfig{Type: "assumption_threshold", Threshold: 2},
 		}},
 	}
