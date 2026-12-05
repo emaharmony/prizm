@@ -20,11 +20,30 @@ import (
 type freewillDiscordSink struct {
 	bot          discordBotClient
 	channelID    string
+	failuresID   string
 	allowUserIDs []string
 }
 
 func newFreewillDiscordSink(bot discordBotClient, channelID string, allowUserIDs []string) *freewillDiscordSink {
 	return &freewillDiscordSink{bot: bot, channelID: channelID, allowUserIDs: allowUserIDs}
+}
+
+// routingChannelFor picks the destination channel for one notification:
+// terminal failures/cancellations route to the dedicated failures channel
+// when configured; everything else goes to the proposal channel.
+func (s *freewillDiscordSink) routingChannelFor(eventType string) string {
+	if _, isFailure := freewillTerminalFailureEvents[eventType]; isFailure && s.failuresID != "" {
+		return s.failuresID
+	}
+	return s.channelID
+}
+
+// freewillTerminalFailureEvents are the execution-terminal events that route
+// to the dedicated failures channel when one is configured.
+var freewillTerminalFailureEvents = map[string]struct{}{
+	"prism.freewill.execution.failed":             {},
+	"prism.freewill.execution.cancelled":          {},
+	"prism.freewill.execution.recovery_uncertain": {},
 }
 
 // NotifyFreewill satisfies multiagent.FreewillNotificationSink.
@@ -33,7 +52,8 @@ func (s *freewillDiscordSink) NotifyFreewill(ctx context.Context, n multiagent.F
 	if content == "" {
 		return nil
 	}
-	if err := s.bot.Send(&discordbot.OutboundMessage{ChannelID: s.channelID, Content: content, Buttons: buttons}); err != nil {
+	channel := s.routingChannelFor(n.EventType)
+	if err := s.bot.Send(&discordbot.OutboundMessage{ChannelID: channel, Content: content, Buttons: buttons}); err != nil {
 		log.Printf("[FREEWILL-NOTIFY] WARN send Discord notification: %v", err)
 		return err // dispatcher retries with backoff
 	}
@@ -162,6 +182,57 @@ func formatFreewillNotification(n multiagent.FreewillNotification, allowUserIDs 
 		return fmt.Sprintf("🛡️ **Freewill policy denied a proposal**\nRule: `%s`\nRun: `%s`", rule, runID), nil
 	case "prism.freewill.selection.halted":
 		return fmt.Sprintf("⛔ **Freewill selection halted**\nRun: `%s`", runID), nil
+	case "prism.freewill.execution.completed":
+		title, _ := n.Payload["selected_title"].(string)
+		project, _ := n.Payload["project_id"].(string)
+		child, _ := n.Payload["child_run_id"].(string)
+		summary, _ := n.Payload["validation_summary"].(string)
+		var b strings.Builder
+		fmt.Fprintf(&b, "🎉 **Freewill execution completed**\n")
+		if project != "" {
+			fmt.Fprintf(&b, "**Project:** `%s`\n", project)
+		}
+		if title != "" {
+			fmt.Fprintf(&b, "**What:** %s\n", title)
+		}
+		if summary != "" {
+			fmt.Fprintf(&b, "**Validation:** %s\n", summary)
+		}
+		if child != "" {
+			fmt.Fprintf(&b, "Run: `%s` (child `%s`)", runID, child)
+		} else {
+			fmt.Fprintf(&b, "Run: `%s`", runID)
+		}
+		return b.String(), nil
+	case "prism.freewill.execution.failed", "prism.freewill.execution.cancelled", "prism.freewill.execution.recovery_uncertain":
+		title, _ := n.Payload["selected_title"].(string)
+		project, _ := n.Payload["project_id"].(string)
+		child, _ := n.Payload["child_run_id"].(string)
+		failureCode, _ := n.Payload["failure_code"].(string)
+		var b strings.Builder
+		emoji := "💥"
+		switch n.EventType {
+		case "prism.freewill.execution.cancelled":
+			emoji = "🛑"
+		case "prism.freewill.execution.recovery_uncertain":
+			emoji = "⚠️"
+		}
+		fmt.Fprintf(&b, "%s **Freewill execution %s**\n", emoji, strings.TrimPrefix(n.EventType, "prism.freewill.execution."))
+		if project != "" {
+			fmt.Fprintf(&b, "**Project:** `%s`\n", project)
+		}
+		if title != "" {
+			fmt.Fprintf(&b, "**What:** %s\n", title)
+		}
+		if failureCode != "" {
+			fmt.Fprintf(&b, "**Failure:** `%s`\n", failureCode)
+		}
+		if child != "" {
+			fmt.Fprintf(&b, "Run: `%s` (child `%s`)", runID, child)
+		} else {
+			fmt.Fprintf(&b, "Run: `%s`", runID)
+		}
+		return b.String(), nil
 	}
 	return "", nil
 }

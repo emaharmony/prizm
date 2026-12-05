@@ -100,3 +100,52 @@ func TestButtonsOnlyWithAllowlist(t *testing.T) {
 		t.Fatal("missing approval id must render no buttons")
 	}
 }
+
+func TestFormatExecutionTerminalRenderers(t *testing.T) {
+	failed := multiagent.FreewillNotification{
+		EventType: "prism.freewill.execution.failed",
+		RunID:     "freewill-run",
+		Payload: map[string]any{
+			"project_id":     "prizm-notebook",
+			"selected_title": "Add header",
+			"child_run_id":   "run_child",
+			"failure_code":   "child_failed",
+		},
+	}
+	out, buttons := formatFreewillNotification(failed, nil)
+	if !strings.Contains(out, "execution failed") || !strings.Contains(out, "child_failed") || !strings.Contains(out, "Add header") {
+		t.Fatalf("failed renderer missing detail: %q", out)
+	}
+	if len(buttons) != 0 {
+		t.Fatalf("terminal events must not render decision buttons: %d", len(buttons))
+	}
+
+	completed := multiagent.FreewillNotification{
+		EventType: "prism.freewill.execution.completed",
+		RunID:     "freewill-run",
+		Payload: map[string]any{
+			"project_id":         "prizm-notebook",
+			"selected_title":     "Add header",
+			"child_run_id":       "run_child",
+			"validation_summary": "all checks passed",
+		},
+	}
+	out, _ = formatFreewillNotification(completed, nil)
+	if !strings.Contains(out, "completed") || !strings.Contains(out, "all checks passed") {
+		t.Fatalf("completed renderer missing detail: %q", out)
+	}
+}
+
+func TestFailureChannelRouting(t *testing.T) {
+	sink := &freewillDiscordSink{channelID: "proposals", failuresID: "failures"}
+	if got := sink.routingChannelFor("prism.freewill.execution.failed"); got != "failures" {
+		t.Fatalf("failed must route to failures channel, got %q", got)
+	}
+	if got := sink.routingChannelFor("prism.freewill.approval.proposed"); got != "proposals" {
+		t.Fatalf("non-failure must route to proposals channel, got %q", got)
+	}
+	sinkNoFail := &freewillDiscordSink{channelID: "proposals"}
+	if got := sinkNoFail.routingChannelFor("prism.freewill.execution.failed"); got != "proposals" {
+		t.Fatalf("empty failures channel must fall back, got %q", got)
+	}
+}
