@@ -1405,6 +1405,7 @@ func executeServe(args []string) {
 				fwApprovals = freewillRuntime.approvals
 			}
 			sink := newFreewillDiscordSink(discordBots[0], cfg.Freewill.NotifyChannelID, cfg.Freewill.NotifyAllowUserIDs)
+			sink.failuresID = cfg.Freewill.NotifyFailuresChannelID
 			fwNotify, nErr := multiagent.NewFreewillNotificationService(freewillRuntime.eventsPath, freewillRuntime.events, sink)
 			if nErr != nil {
 				log.Printf("[FREEWILL-NOTIFY] WARN service init: %v", nErr)

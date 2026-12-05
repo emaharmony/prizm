@@ -179,6 +179,11 @@ type FreewillConfig struct {
 	// NotifyChannelID optionally relays curated Freewill lifecycle events
 	// (proposals, decisions, denials, halts) to a Discord channel. Empty = off.
 	NotifyChannelID string `yaml:"notify_channel_id,omitempty"`
+	// NotifyFailuresChannelID optionally routes execution terminal FAILURE
+	// (and recovery-uncertain) notifications to a separate Discord channel so
+	// failure chatter stays out of the proposal channel. Empty = failures go
+	// to NotifyChannelID like every other event.
+	NotifyFailuresChannelID string `yaml:"notify_failures_channel_id,omitempty"`
 	// NotifyAllowUserIDs restricts who may exercise the Approve/Deny buttons on
 	// notification cards. Empty = no buttons rendered (card-only notifications).
 	NotifyAllowUserIDs []string `yaml:"notify_allow_user_ids,omitempty"`
