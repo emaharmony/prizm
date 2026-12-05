@@ -112,6 +112,18 @@ type GateConfig struct {
 	MaxWarn           int                `json:"max_warn,omitempty"`
 }
 
+// isExternalGate reports whether this gate waits on input outside the LLM's
+// control (approval/review flows). The V60 stuck-phase guard never counts
+// failures on external gates — they can legitimately stay unpassed for hours
+// while a human decides, and no amount of model effort moves their score.
+func (g GateConfig) isExternalGate() bool {
+	switch g.Type {
+	case "approval", "review_pass":
+		return true
+	}
+	return false
+}
+
 type FallbackConfig struct {
 	OnMaxIterations string `json:"on_max_iterations"`
 	Blocks          bool   `json:"blocks"`

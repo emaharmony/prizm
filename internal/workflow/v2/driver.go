@@ -262,6 +262,14 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 		// phaseBudgetHit records that the per-phase token cap stopped this phase
 		// (soft: the run continues to the next phase). Reset each phase.
 		phaseBudgetHit := false
+		// stuckHit records that the V60 stuck-phase guard ended this phase (the
+		// gate stayed unpassed with zero score movement for stuck_after checks).
+		stuckHit := false
+		guard := newStuckGuard(phaseName)
+		stuckLimit := e.config.stuckLimitFor(phaseName)
+		if stuckLimit > 0 {
+			log.Printf("[V2] phase %s stuck-guard armed (limit %d)", phaseName, stuckLimit)
+		}
 	iterLoop:
 		for iter := 0; (phase.MaxIterations() <= 0 || iter < phase.MaxIterations()) && (maxTotal <= 0 || totalIter < maxTotal); iter++ {
 			if reason := e.budgetExceeded(deadline); reason != "" {
@@ -495,8 +503,23 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 					completed = true
 				} else {
 					e.injectGateReason(phaseName, &messages)
+					// V60 stuck guard (production path): track no-progress failures.
+					if res, ok := e.lastGateResult(phaseName); ok {
+						if guard.observe(res, stuckLimit) {
+							stuckHit = true
+							e.emitEvent("phase.stuck", map[string]any{
+								"phase": phaseName, "reason": guard.fireReason(stuckLimit), "gate_score": res.Score,
+							})
+							log.Printf("[V2] phase %s stuck: %s", phaseName, guard.fireReason(stuckLimit))
+							messages = append(messages, Message{Role: "system", Content: fmt.Sprintf(
+								"STUCK (gate): %s", guard.fireReason(stuckLimit))})
+						}
+					}
 				}
 				if completed {
+					break iterLoop
+				}
+				if stuckHit {
 					break iterLoop
 				}
 
@@ -516,6 +539,20 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 				if e.gatePasses(phaseName) {
 					completed = true
 					break iterLoop
+				}
+				// V60 stuck guard on the opportunistic path too (PROBE/RESEARCH/PLAN
+				// signal completion via ActionContinue gate checks).
+				if res, ok := e.lastGateResult(phaseName); ok {
+					if guard.observe(res, stuckLimit) {
+						stuckHit = true
+						e.emitEvent("phase.stuck", map[string]any{
+							"phase": phaseName, "reason": guard.fireReason(stuckLimit), "gate_score": res.Score,
+						})
+						log.Printf("[V2] phase %s stuck: %s", phaseName, guard.fireReason(stuckLimit))
+						messages = append(messages, Message{Role: "system", Content: fmt.Sprintf(
+							"STUCK (gate): %s", guard.fireReason(stuckLimit))})
+						break iterLoop
+					}
 				}
 			}
 		}
@@ -539,7 +576,9 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 				completed = true
 			} else {
 				reason := "max_iterations_reached"
-				if phaseBudgetHit {
+				if stuckHit {
+					reason = "phase_stuck_no_progress"
+				} else if phaseBudgetHit {
 					reason = "phase_token_budget_exhausted"
 				}
 				e.emitEvent("phase.fallback", map[string]any{"phase": phaseName, "reason": reason})
@@ -630,6 +669,7 @@ func (e *Engine) gatePasses(phaseName string) bool {
 		return true // no gate → phase completes on its own signal
 	}
 	result := gate.Evaluate(e.state)
+	e.lastResults[phaseName] = result
 	e.emitEvent("phase.gate_check", map[string]any{
 		"phase": phaseName, "passed": result.Passed, "score": result.Score, "reason": result.Reason,
 	})
@@ -638,6 +678,13 @@ func (e *Engine) gatePasses(phaseName string) bool {
 		e.state.SetPhaseGateResult(phaseName, result)
 	}
 	return result.Passed
+}
+
+// lastGateResult returns the most recent gate evaluation for a phase, if any.
+// The stuck guard consumes it to detect zero-movement failure streaks.
+func (e *Engine) lastGateResult(phaseName string) (GateResult, bool) {
+	res, ok := e.lastResults[phaseName]
+	return res, ok
 }
 
 // recordGate evaluates and records a gate result without changing phase status

@@ -28,6 +28,7 @@ type Engine struct {
 	publishTask   func(TaskPacket) error // optional publisher for delegated task packets
 	rollback      RollbackFunc           // optional V57 rollback runner (see SetRollbackRunner)
 	configErr     error                  // invalid safety-critical config rejected before execution
+	lastResults   map[string]GateResult  // most recent gate result per phase (stuck guard consumption)
 }
 
 // RollbackFunc discards a failing run's work (e.g. git reset --hard to the
@@ -149,6 +150,7 @@ func NewEngine(config *WorkflowConfig, emitter EventEmitter, delegation *Delegat
 		config:        config,
 		configErr:     configErr,
 		externalEvent: make(chan ExternalEvent, 100),
+		lastResults:   make(map[string]GateResult),
 	}
 
 	// Register phases AND their gates from config. Previously gates were never

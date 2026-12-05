@@ -56,6 +56,9 @@ func parseAssumptionResolutions(text string, state *WorkflowState) []string {
 		evidence := ""
 		if len(parts) == 2 {
 			evidence = strings.TrimSpace(parts[1])
+			// Doc form is "| evidence: {text}" — strip the key if the model
+			// followed it literally so Resolution stays clean prose.
+			evidence = strings.TrimSpace(strings.TrimPrefix(evidence, resolutionEvidenceKey))
 		}
 
 		id := normalizeAssumptionID(idPart)

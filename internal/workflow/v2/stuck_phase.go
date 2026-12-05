@@ -1,25 +1,10 @@
 package v2
 
-import (
-	"fmt"
-	"strings"
-)
+import "fmt"
 
-// --- Stuck-phase guard (V60) ---
-
-// StuckPhaseConfig controls the per-phase no-progress guard. A phase is
-// "stuck" when its gate has failed StuckAfter consecutive gate checks with
-// zero reduction in the weighted assumption score (for assumption gates) or
-// zero state change. When detected, the engine emits phase.stuck and applies
-// the configured action instead of iterating to the full budget.
-type StuckPhaseConfig struct {
-	// StuckAfter is the number of consecutive gate failures with no score
-	// improvement before the guard fires. 0 disables the guard.
-	StuckAfter int `json:"stuck_after,omitempty"`
-	// On: "fallback" (default) applies the phase fallback as if max_iterations
-	// was reached; "escalate" additionally blocks with a clear error.
-	On string `json:"on,omitempty"`
-}
+// Stuck-phase guard (V60). Semantics live in PhaseConfig.StuckAfter (config.go):
+// 0 = DefaultStuckAfter, negative = disabled, externally-fed gates (approval,
+// review_pass) always exempt (their wait is legitimate, not model inaction).
 
 const (
 	// DefaultStuckAfter keeps the loop from spinning far past the point of
@@ -32,7 +17,7 @@ type stuckGuard struct {
 	phase        string
 	lastScore    float64
 	sinceImprove int
-	fired        bool
+	passedSeen   bool
 }
 
 func newStuckGuard(phase string) *stuckGuard {
@@ -48,7 +33,13 @@ func (g *stuckGuard) observe(result GateResult, limit int) bool {
 		return false
 	}
 	if result.Passed {
-		g.reset(result.Score)
+		// Full re-arm: the pass clears the streak AND drops the baseline so the
+		// next failure re-baselines at sinceImprove=1 (a higher failing score
+		// after a pass would otherwise misread as "improvement" on the
+		// rising-gate heuristic and silently erase the guard's memory).
+		g.lastScore = -1
+		g.sinceImprove = 0
+		g.passedSeen = true
 		return false
 	}
 	if g.lastScore < 0 {
@@ -80,26 +71,21 @@ func (g *stuckGuard) fireReason(limit int) string {
 func (g *stuckGuard) reset(score float64) {
 	g.lastScore = score
 	g.sinceImprove = 0
-	g.fired = false
 }
 
 // stuckLimitFor resolves the effective stuck-phase threshold for a phase:
 // phase config override > DefaultStuckAfter. Values < 0 disable the guard.
+// Externally-fed gates (approval, review_pass) are always exempt — their
+// "failure" is a legitimate wait, not model inaction. Returned 0 = exempt.
 func (cfg *WorkflowConfig) stuckLimitFor(phaseName string) int {
 	if pc := cfg.GetPhase(phaseName); pc != nil {
+		if pc.Gate.isExternalGate() {
+			return 0
+		}
 		if pc.StuckAfter != 0 {
 			return pc.StuckAfter
 		}
 		return DefaultStuckAfter
 	}
 	return DefaultStuckAfter
-}
-
-// openAssumptionSummary renders the still-open assumption IDs for guidance.
-func openAssumptionSummary(state *WorkflowState) string {
-	ids := state.OpenAssumptionIDs()
-	if len(ids) == 0 {
-		return ""
-	}
-	return strings.Join(ids, ", ")
 }

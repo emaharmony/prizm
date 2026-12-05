@@ -391,12 +391,16 @@ func (s *WorkflowState) AddAssumption(a Assumption) {
 }
 
 // GetAssumptionScore calculates the weighted assumption score.
+// Assumptions that are resolved ("addressed") or disproven ("contradicted")
+// stop contributing: a contradicted assumption is new knowledge, not open
+// risk. (V60 review fix: contradicted previously kept contributing, which
+// made ASSUMPTION_RESOLVER_CONTRADICTED useless for gate passage.)
 func (s *WorkflowState) GetAssumptionScore(weights map[string]float64) float64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	score := 0.0
 	for _, a := range s.Assumptions {
-		if a.Status == "addressed" {
+		if a.Status == "addressed" || a.Status == "contradicted" {
 			continue
 		}
 		weight := weights[a.Criticality]

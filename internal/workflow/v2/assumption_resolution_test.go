@@ -59,6 +59,18 @@ func TestParseAssumptionResolutionsContradicted(t *testing.T) {
 	if s.Assumptions[1].Status != "contradicted" {
 		t.Fatalf("status = %q, want contradicted", s.Assumptions[1].Status)
 	}
+	// V60 review fix: contradicted assumptions stop contributing to the gate
+	// score — a disproven assumption is knowledge, not open risk.
+	s2 := NewWorkflowState(DefaultConfig())
+	parseAssumptions("ASSUMPTION: disproven blocker | confidence: 0.1 | criticality: blocker", s2)
+	w := map[string]float64{"blocker": 4, "high": 2, "medium": 1}
+	if s2.GetAssumptionScore(w) < 3.0 {
+		t.Fatalf("open blocker should carry heavy score")
+	}
+	parseAssumptionResolutions("ASSUMPTION_RESOLVER_CONTRADICTED: ASM-001 | evidence: disproven by docs", s2)
+	if got := s2.GetAssumptionScore(w); got != 0 {
+		t.Fatalf("contradicted blocker still contributes: %v", got)
+	}
 }
 
 func TestParseAssumptionResolutionsIgnoresUnknownAndGarbage(t *testing.T) {
@@ -116,9 +128,52 @@ func TestStuckGuardResetsOnProgress(t *testing.T) {
 func TestStuckGuardPassingGateResets(t *testing.T) {
 	g := newStuckGuard("PLAN")
 	g.observe(GateResult{Passed: false, Score: 5.0}, 2)
+	if g.sinceImprove != 1 {
+		t.Fatalf("baseline not recorded")
+	}
+	// A passing gate must fully reset the streak (guard.arm path re-baselines).
+	g.observe(GateResult{Passed: true, Score: 1.0}, 2)
+	if !g.passedSeen || g.sinceImprove != 0 {
+		t.Fatalf("pass did not reset guard: passedSeen=%v sinceImprove=%d", g.passedSeen, g.sinceImprove)
+	}
+	// After the pass, streak must restart from the new baseline score.
+	// (reset() zeroes sinceImprove AND sets lastScore so the next failure is a
+	// fresh baseline: sinceImprove goes 1 on the first post-pass failure.)
 	g.observe(GateResult{Passed: false, Score: 5.0}, 2)
+	if g.sinceImprove < 1 {
+		t.Fatalf("post-pass baseline wrong: sinceImprove=%d", g.sinceImprove)
+	}
 	if !g.observe(GateResult{Passed: false, Score: 5.0}, 2) {
-		t.Fatalf("expected fire at limit 2")
+		t.Fatalf("expected fire at limit 2 after reset")
+	}
+}
+
+// Externally-fed gates (approval/review_pass) must never be false-killed:
+// stuckLimitFor returns 0 (exempt) for them regardless of config.
+func TestStuckGuardExemptsExternalGates(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, p := range []string{"FEEDBACK_PRE", "FEEDBACK_POST"} {
+		if got := cfg.stuckLimitFor(p); got != 0 {
+			t.Fatalf("%s exempt expected, got limit %d", p, got)
+		}
+	}
+	// Feedback phases also legitimately pause before the iteration loop in
+	// Drive (.WaitForResume), so the guard never even sees their gate results.
+}
+
+// Engine.Run must also exempt external gates from the guard (it spins gate
+// checks with no LLM in the loop — exactly where a false kill would happen).
+func TestEngineRunExternalGateNotGuardKilled(t *testing.T) {
+	cfg := &WorkflowConfig{
+		Name: "ext-gate", Version: 1,
+		Phases: []PhaseConfig{{
+			Name: "FEEDBACK_PRE", Type: "feedback_pre", MaxIterations: 0,
+			Gate: GateConfig{Type: "approval", Approvers: []string{"ema"}},
+		}},
+	}
+	engine := NewEngine(cfg, nil, nil)
+	if got := engine.config.stuckLimitFor("FEEDBACK_PRE"); got != 0 {
+		t.Fatalf("approval gate exempt check failed: %d", got)
 	}
 }
 
