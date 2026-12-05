@@ -204,6 +204,8 @@ func (e *Engine) Run(ctx context.Context) (*WorkflowState, error) {
 
 		// Run phase iterations
 		completed := false
+		guard := newStuckGuard(phaseName)
+		stuckLimit := e.config.stuckLimitFor(phaseName)
 		for iter := 0; phase.MaxIterations() <= 0 || iter < phase.MaxIterations(); iter++ {
 			if err := ctx.Err(); err != nil {
 				return e.state, err
@@ -245,6 +247,19 @@ func (e *Engine) Run(ctx context.Context) (*WorkflowState, error) {
 				break
 			}
 
+			// V60 stuck-phase guard: after StuckAfter consecutive failures with
+			// zero score movement, stop burning iterations on an unbeatable gate.
+			if guard.observe(result, stuckLimit) {
+				e.emitEvent("phase.stuck", map[string]any{
+					"phase":      phaseName,
+					"reason":     guard.fireReason(stuckLimit),
+					"gate_score": result.Score,
+				})
+				log.Printf("[V2] phase %s stuck: %s", phaseName, guard.fireReason(stuckLimit))
+				// Fall through to the same fallback path as max_iterations.
+				break
+			}
+
 			// Gate not met — inject guidance for the LLM
 			if result.Reason != "" {
 				e.state.AddSystemMessage(phaseName, result.Reason)
@@ -252,7 +267,8 @@ func (e *Engine) Run(ctx context.Context) (*WorkflowState, error) {
 		}
 
 		if !completed {
-			// Phase didn't complete within its iteration budget
+			// Phase didn't complete within its iteration budget (or the V60
+			// stuck-phase guard fired first)
 			e.emitEvent("phase.fallback", map[string]any{
 				"phase":  phaseName,
 				"reason": "max_iterations_reached",

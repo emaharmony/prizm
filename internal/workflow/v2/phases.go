@@ -32,6 +32,8 @@ func (p *ProbePhase) Enter(_ context.Context, state *WorkflowState) error {
 func (p *ProbePhase) RunIteration(_ context.Context, state *WorkflowState, llmResponse string) (PhaseAction, error) {
 	// Parse ASSUMPTION declarations from LLM response
 	parseAssumptions(llmResponse, state)
+	// V60: parse ASSUMPTION_RESOLVED markers (assumptions may be resolved in any phase)
+	parseAssumptionResolutions(llmResponse, state)
 
 	// Check for PROBE_COMPLETE signal
 	if strings.Contains(llmResponse, "PROBE_COMPLETE") {
@@ -85,6 +87,8 @@ func (p *ResearchPhase) Enter(_ context.Context, state *WorkflowState) error {
 func (p *ResearchPhase) RunIteration(_ context.Context, state *WorkflowState, llmResponse string) (PhaseAction, error) {
 	// Parse CONFIDENCE declarations
 	parseConfidence(llmResponse, state)
+	// V60: parse ASSUMPTION_RESOLVED markers (assumption resolution is phase-agnostic)
+	parseAssumptionResolutions(llmResponse, state)
 
 	// Check for RESEARCH_COMPLETE
 	if strings.Contains(llmResponse, "RESEARCH_COMPLETE") {
@@ -136,6 +140,8 @@ func (p *PlanPhase) Enter(_ context.Context, state *WorkflowState) error {
 func (p *PlanPhase) RunIteration(_ context.Context, state *WorkflowState, llmResponse string) (PhaseAction, error) {
 	// Parse TASK declarations
 	parseTasks(llmResponse, state)
+	// V60: parse ASSUMPTION_RESOLVED markers (assumption resolution is phase-agnostic)
+	parseAssumptionResolutions(llmResponse, state)
 
 	// Check for PLAN_COMPLETE
 	if strings.Contains(llmResponse, "PLAN_COMPLETE") {

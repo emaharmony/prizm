@@ -955,6 +955,13 @@ func (e *Engine) phaseGuidance(phase Phase) string {
 		"EXECUTION": "You MUST write code now. Call write_file to implement your changes. Do not read more files. After writing, call git_add, git_commit, and git_push. Then emit EXECUTION_COMPLETE.",
 		"REPORT":    "REPORT_COMPLETE",
 	}[phase.Name()]
+	// V60: show the model exactly which assumptions remain open so it can
+	// resolve them with evidence instead of leaving the gate unbeatable.
+	openList := strings.Join(e.state.OpenAssumptionIDs(), ", ")
+	if openList == "" {
+		openList = "none — all assumptions resolved"
+	}
+	phaseOpenPrefix := strings.NewReplacer("[{open}]", "["+openList+"]")
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "[PHASE: %s] %s\n", phase.Name(), phase.Description())
@@ -967,11 +974,14 @@ func (e *Engine) phaseGuidance(phase Phase) string {
 	}
 	switch phase.Name() {
 	case "PROBE":
-		b.WriteString("Declare assumptions as: ASSUMPTION: {statement} | confidence: {0.0-1.0} | criticality: {blocker|high|medium|low}\n")
+		b.WriteString(phaseOpenPrefix.Replace("Declare assumptions as: ASSUMPTION: {statement} | confidence: {0.0-1.0} | criticality: {blocker|high|medium|low}\n"))
+		b.WriteString(phaseOpenPrefix.Replace("When evidence resolves an assumption, mark it: ASSUMPTION_RESOLVED: {id} | evidence: {what you verified and where}. Example: ASSUMPTION_RESOLVED: ASM-001 | evidence: repo README.md section X confirms branch layout. Mark contradicted findings: ASSUMPTION_RESOLVER_CONTRADICTED: {id} | evidence: {...}. Open assumptions: [{open}].\n"))
 	case "RESEARCH":
-		b.WriteString("Declare confidence as: CONFIDENCE: {domain} | {0.0-1.0} | reason: {why}\n")
+		b.WriteString(phaseOpenPrefix.Replace("Declare confidence as: CONFIDENCE: {domain} | {0.0-1.0} | reason: {why}\n"))
+		b.WriteString(phaseOpenPrefix.Replace("Resolve assumptions with evidence as you verify them: ASSUMPTION_RESOLVED: {id} | evidence: {what and where}. Open assumptions: [{open}].\n"))
 	case "PLAN":
-		b.WriteString("Declare tasks as: TASK: {id} | description: {what} | agent: {who} | success: {criteria}\n")
+		b.WriteString(phaseOpenPrefix.Replace("Declare tasks as: TASK: {id} | description: {what} | agent: {who} | success: {criteria}\n"))
+		b.WriteString(phaseOpenPrefix.Replace("Before finishing, resolve remaining assumptions with evidence: ASSUMPTION_RESOLVED: {id} | evidence: {what and where}. Open assumptions: [{open}].\n"))
 	case "EXECUTION":
 		b.WriteString("Before declaring done, call run_validation to build/test your changes; fix any failures, then commit and push.\n")
 	case "REPORT":
