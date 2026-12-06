@@ -264,6 +264,7 @@ func (g *TaskCompletionGate) Evaluate(state *WorkflowState) GateResult {
 
 	completed := 0
 	failed := 0
+	manual := 0
 	for _, task := range state.Plan.Tasks {
 		switch task.Status {
 		case "completed":
@@ -271,23 +272,40 @@ func (g *TaskCompletionGate) Evaluate(state *WorkflowState) GateResult {
 		case "failed":
 			failed++
 		}
+		// V62: agent-less tasks ("manual" work — done by the operator inline, or
+		// verified by write/commit/push + objective means) are excluded from the
+		// blocking score. They are not delegable, so counting them as pending
+		// would hold the gate forever; and run gl-1796514965's "No tasks in plan"
+		// inverted this into a pass-on-empty).
+		if task.Agent == "" {
+			manual++
+		}
 	}
 
-	score := float64(completed) / float64(total)
+	scored := total - manual
+	score := 1.0
+	if scored > 0 {
+		score = float64(completed) / float64(scored)
+	} else {
+		completed = total // nothing delegable: treat manual work as satisfied
+	}
 	passed := false
-	reason := ""
+	reason := fmt.Sprintf("%d/%d delegable tasks completed", completed, scored)
+	if manual > 0 {
+		reason += fmt.Sprintf(" (+%d manual)", manual)
+	}
 
 	if g.Mode == "all_tasks" {
-		passed = completed == total && failed == 0
+		passed = completed == scored && failed == 0
 		if !passed {
-			reason = fmt.Sprintf("%d/%d tasks completed, %d failed.", completed, total, failed)
+			reason = fmt.Sprintf("%d/%d delegable tasks completed, %d failed.", completed, scored, failed)
 		} else {
-			reason = fmt.Sprintf("All %d tasks completed.", total)
+			reason = fmt.Sprintf("All %d delegable tasks completed.", scored)
 		}
 	} else {
 		// partial_allowed
 		passed = score >= 0.8 // at least 80% complete
-		reason = fmt.Sprintf("%d/%d tasks completed (%.0f%%).", completed, total, score*100)
+		reason = fmt.Sprintf("%d/%d delegable tasks completed (%.0f%%).", completed, scored, score*100)
 	}
 
 	return GateResult{

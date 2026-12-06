@@ -67,7 +67,7 @@ func TestWaitForResumePersistsDelegationEventsButKeepsParentPaused(t *testing.T)
 		t.Fatal("delegation acceptance resumed approval pause")
 	default:
 	}
-	e.GetExternalEventChannel() <- ExternalEvent{Type: "approval", Source: "test", Data: map[string]any{"decision": "approved"}}
+	e.GetExternalEventChannel() <- ExternalEvent{Type: "approval", Source: "test", Data: map[string]any{"decision": "approved", "reviewer": "ema"}}
 	select {
 	case <-done:
 	case <-time.After(time.Second):

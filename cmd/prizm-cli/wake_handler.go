@@ -2958,8 +2958,11 @@ func (wh *WakeHandler) RunGatedLoop(ctx stdcontext.Context, project *orchestrato
 			if err := json.Unmarshal(msg.Data, &payload); err != nil {
 				return
 			}
+			// V62 scoping: a response without a matching run ID must never
+			// release this run's gates. Previously an empty workflow_id was
+			// accepted, letting unrelated commands touch a live run.
 			workflowID, _ := payload["workflow_id"].(string)
-			if workflowID != "" && workflowID != runID {
+			if workflowID != runID {
 				return
 			}
 			decision, _ := payload["decision"].(string)
