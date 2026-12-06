@@ -20,6 +20,14 @@ global:
   # Abort a phase after this many identical tool calls (same tool + same input) with
   # no progress, emitting phase.stuck. Guards against oscillation/stuck loops. 0 = default (6).
   max_repeated_tool_calls: 6
+  # Gate authorization (V62): approver/review events must carry one of these
+  # identities. Canonical name -> equivalent identities (Discord IDs, usernames).
+  # Unmatched identities are rejected and logged (fail closed).
+  approver_aliases:
+    ema:
+      - rhem
+      - rhemma
+      - "164169326142816256"
   # Per-agent delegation deadlines (Go duration strings) for your own roster. The
   # "default" key sets the fallback for unlisted agents. Omit entirely to use 20m.
   # delegation_timeouts:
@@ -86,7 +94,7 @@ phases:
     type: plan
     description: "Create a structured plan with tasks and resource assignments"
     max_iterations: 5
-    allowed_tools: [read_file, list_dir, search_files, project_overview, git_status, git_log, git_branch_list, git_checkout, memory_search]
+    allowed_tools: [read_file, list_dir, search_files, project_overview, git_status, git_log, git_branch_list, git_checkout, memory_search, plan_create]
     gate:
       type: plan_completeness
       threshold: 0.5

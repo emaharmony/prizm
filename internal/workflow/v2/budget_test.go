@@ -3,14 +3,24 @@ package v2
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-type captureEmitter struct{ events []string }
+type captureEmitter struct {
+	mu     sync.Mutex
+	events []string
+}
 
-func (c *captureEmitter) Emit(t string, _ map[string]any) { c.events = append(c.events, t) }
+func (c *captureEmitter) Emit(t string, _ map[string]any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, t)
+}
 func (c *captureEmitter) count(t string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	n := 0
 	for _, e := range c.events {
 		if e == t {
@@ -20,6 +30,8 @@ func (c *captureEmitter) count(t string) int {
 	return n
 }
 func (c *captureEmitter) has(t string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for _, e := range c.events {
 		if e == t {
 			return true

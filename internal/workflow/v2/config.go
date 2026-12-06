@@ -64,6 +64,11 @@ type GlobalConfig struct {
 	// meaningful when AutoRollback is true — without it, a blocking failure
 	// keeps iterating until phase/budget limits as before.
 	MaxVerificationAttempts int `json:"max_verification_attempts,omitempty"`
+
+	// ApproverAliases maps a canonical approver identity to equivalent
+	// identities (Discord user IDs, usernames). Used by V62 gate authorization
+	// so "ema", "rhem", "rhemma" or a Discord ID can authorize the same gate.
+	ApproverAliases map[string][]string `json:"approver_aliases,omitempty"`
 }
 
 type PhaseConfig struct {
@@ -77,7 +82,7 @@ type PhaseConfig struct {
 	// phase.stuck and falls through to the phase fallback instead of
 	// iterating to the full budget against an unbeatable gate.
 	// 0 = use DefaultStuckAfter (12); negative = disabled for this phase.
-	StuckAfter   int                 `json:"stuck_after,omitempty"`
+	StuckAfter int `json:"stuck_after,omitempty"`
 	// MaxTokens caps this phase's prompt+completion tokens. When exceeded the
 	// phase stops iterating (phase.budget_exhausted) and falls through to its
 	// fallback handling — softer than the run-wide global.max_total_tokens,
@@ -466,7 +471,7 @@ func DefaultConfig() *WorkflowConfig {
 			{
 				Name: "PLAN", Type: "plan", Description: "Create a structured plan with tasks and resource assignments",
 				MaxIterations: 0,
-				AllowedTools:  []string{"read_file", "list_dir", "search_files", "project_overview", "git_status", "git_log", "git_branch_list", "git_checkout", "memory_search"},
+				AllowedTools:  []string{"read_file", "list_dir", "search_files", "project_overview", "git_status", "git_log", "git_branch_list", "git_checkout", "memory_search", "plan_create"},
 				Gate: GateConfig{Type: "plan_completeness", Threshold: 0.5,
 					Weights: map[string]float64{"tasks_identified": 0.5, "resources_assigned": 0.5}},
 				Fallback: FallbackConfig{OnMaxIterations: "proceed_with_partial_plan", Blocks: false},

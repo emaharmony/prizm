@@ -2,7 +2,9 @@ package v2
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -138,8 +140,13 @@ func (p *PlanPhase) Enter(_ context.Context, state *WorkflowState) error {
 }
 
 func (p *PlanPhase) RunIteration(_ context.Context, state *WorkflowState, llmResponse string) (PhaseAction, error) {
-	// Parse TASK declarations
+	// Parse plan_create tool requests into structured tasks (V62 plan bridge):
+	// the model often emits {"type":"tool_request","tool":"plan_create",...}
+	// with a steps[] array instead of TASK: lines. Without this bridge those
+	// steps never reached state.Plan (the 2026-12-05 "No tasks in plan" bug),
+	// because plan_create was historically not even on PLAN's allowed list.
 	parseTasks(llmResponse, state)
+	parsePlanCreate(llmResponse, state)
 	// V60: parse ASSUMPTION_RESOLVED markers (assumption resolution is phase-agnostic)
 	parseAssumptionResolutions(llmResponse, state)
 
@@ -639,6 +646,67 @@ func parseTasks(text string, state *WorkflowState) {
 		}
 		state.mu.Unlock()
 	}
+}
+
+// parsePlanCreate bridges plan_create tool_request JSON into state.Plan tasks.
+// Accepted step shape: {"id": "...", "title": "..."} or a bare string.
+// Steps become tasks (agent retained when the step names one), replacing
+// TASK-line tasks ONLY when at least one well-formed step is present — the
+// structured plan is strictly richer evidence than free-text TASK lines (the
+// 2026-12-05 "No tasks in plan" hollow-run bug).
+func parsePlanCreate(text string, state *WorkflowState) {
+	req := parseToolRequest(text)
+	if req == nil || req.Tool != "plan_create" {
+		return
+	}
+	rawSteps, ok := req.Input["steps"].([]interface{})
+	if !ok || len(rawSteps) == 0 {
+		return
+	}
+	tasks := make([]PlanTask, 0, len(rawSteps))
+	for i, rs := range rawSteps {
+		id := fmt.Sprintf("T%d", i+1)
+		title := ""
+		agent := ""
+		switch v := rs.(type) {
+		case map[string]interface{}:
+			if sID, ok := v["id"].(string); ok && strings.TrimSpace(sID) != "" {
+				id = strings.TrimSpace(sID)
+			}
+			title, _ = v["title"].(string)
+			if title == "" {
+				title, _ = v["description"].(string)
+			}
+			agent, _ = v["agent"].(string)
+		case string:
+			title = v
+		default:
+			if b, err := json.Marshal(v); err == nil {
+				title = string(b)
+			}
+		}
+		title = strings.TrimSpace(title)
+		if title == "" {
+			continue
+		}
+		tasks = append(tasks, PlanTask{
+			ID:          id,
+			Description: title,
+			Agent:       agent,
+			Status:      "pending",
+		})
+	}
+	if len(tasks) == 0 {
+		return
+	}
+	state.mu.Lock()
+	if state.Plan == nil {
+		state.Plan = &PlanGraph{Tasks: make([]PlanTask, 0)}
+	}
+	prior := len(state.Plan.Tasks)
+	state.Plan.Tasks = tasks
+	state.mu.Unlock()
+	log.Printf("[V2] plan bridge: plan_create steps -> %d tasks (replacing %d TASK-line tasks)", len(tasks), prior)
 }
 
 // parseReportSections extracts report section markers from LLM response.

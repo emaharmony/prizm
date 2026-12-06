@@ -1,9 +1,6 @@
 package v2
 
-import (
-	"fmt"
-	"strings"
-)
+import "fmt"
 
 // --- Stuck-phase guard (V60) ---
 
@@ -93,13 +90,4 @@ func (cfg *WorkflowConfig) stuckLimitFor(phaseName string) int {
 		return DefaultStuckAfter
 	}
 	return DefaultStuckAfter
-}
-
-// openAssumptionSummary renders the still-open assumption IDs for guidance.
-func openAssumptionSummary(state *WorkflowState) string {
-	ids := state.OpenAssumptionIDs()
-	if len(ids) == 0 {
-		return ""
-	}
-	return strings.Join(ids, ", ")
 }

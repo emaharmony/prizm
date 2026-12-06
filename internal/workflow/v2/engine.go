@@ -28,6 +28,10 @@ type Engine struct {
 	publishTask   func(TaskPacket) error // optional publisher for delegated task packets
 	rollback      RollbackFunc           // optional V57 rollback runner (see SetRollbackRunner)
 	configErr     error                  // invalid safety-critical config rejected before execution
+
+	// budgetClock tracks active (non-paused) wall-clock time so feedback-gate
+	// waits do not consume the max_total_time budget. Set by Drive.
+	budgetClock *budgetClock
 }
 
 // RollbackFunc discards a failing run's work (e.g. git reset --hard to the
@@ -378,29 +382,73 @@ func (e *Engine) persistAndAcknowledge(evt ExternalEvent, stateDir string) error
 }
 
 // handleExternalEvent processes an external event (approval, review, task completion).
+// Approval and review events are AUTHORIZED here (V62): the claimed identity in
+// evt.Data must match a configured approver/required-reviewer (with alias
+// equivalence), fail-closed. Unmatched identities are logged and ignored — an
+// unconfigured participant can never release a human gate.
 func (e *Engine) handleExternalEvent(evt ExternalEvent, phaseName string) {
 	switch evt.Type {
 	case "approval":
+		if mismatch := e.gateEventMismatch("approval", phaseName); mismatch != "" {
+			log.Printf("[V2] approval event rejected at %s: %s", phaseName, mismatch)
+			e.emitEvent("gate.unauthorized", map[string]any{
+				"run_id": e.state.RunID, "phase": phaseName, "gate": "approval", "reason": mismatch,
+			})
+			return
+		}
 		decision, _ := evt.Data["decision"].(string)
+		claimant, _ := evt.Data["reviewer"].(string)
+		if claimant == "" {
+			claimant, _ = evt.Data["requested_by"].(string)
+		}
+		claimant, _ = e.normalizeIdentity(claimant)
+		if !e.identityAllowed(claimant, e.gateApprovers(phaseName)) {
+			log.Printf("[V2] approval REJECTED for %s: identity %q is not a configured approver (approvers=%v)", phaseName, claimant, e.gateApprovers(phaseName))
+			e.emitEvent("gate.unauthorized", map[string]any{
+				"run_id":   e.state.RunID,
+				"phase":    phaseName,
+				"gate":     "approval",
+				"claimant": claimant,
+			})
+			return
+		}
 		switch decision {
 		case "approved":
-			e.state.SetFeedbackPreStatus("approved", evt.Source)
+			e.state.SetFeedbackPreStatus("approved", claimant)
 			e.state.Status = StatusInProgress
 			e.state.PauseReason = ""
 		case "changes_requested":
-			e.state.SetFeedbackPreStatus("changes_requested", evt.Source)
+			e.state.SetFeedbackPreStatus("changes_requested", claimant)
 			e.state.NextPhase = "PLAN"
 			e.state.Status = StatusInProgress
 			e.state.PauseReason = ""
 		case "rejected":
-			e.state.SetFeedbackPreStatus("rejected", evt.Source)
+			e.state.SetFeedbackPreStatus("rejected", claimant)
 			e.state.NextPhase = "PLAN"
 			e.state.Status = StatusInProgress
 			e.state.PauseReason = ""
 		}
 	case "review":
+		if mismatch := e.gateEventMismatch("review", phaseName); mismatch != "" {
+			log.Printf("[V2] review event rejected at %s: %s", phaseName, mismatch)
+			e.emitEvent("gate.unauthorized", map[string]any{
+				"run_id": e.state.RunID, "phase": phaseName, "gate": "review", "reason": mismatch,
+			})
+			return
+		}
 		decision, _ := evt.Data["decision"].(string)
 		reviewer, _ := evt.Data["reviewer"].(string)
+		reviewer, _ = e.normalizeIdentity(reviewer)
+		if !e.identityAllowed(reviewer, e.gateReviewers(phaseName)) {
+			log.Printf("[V2] review REJECTED for %s: identity %q is not a required reviewer (reviewers=%v)", phaseName, reviewer, e.gateReviewers(phaseName))
+			e.emitEvent("gate.unauthorized", map[string]any{
+				"run_id":   e.state.RunID,
+				"phase":    phaseName,
+				"gate":     "review",
+				"claimant": reviewer,
+			})
+			return
+		}
 		switch decision {
 		case "approved":
 			e.state.SetReviewStatus(reviewer, "approved", evt.Data)

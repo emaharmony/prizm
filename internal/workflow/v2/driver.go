@@ -136,14 +136,31 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 	totalIter := 0
 
 	// Wall-clock budget. An unparseable or empty MaxTotalTime means "no deadline".
-	var deadline time.Time
+	// The deadline is enforced against ACTIVE time (budgetClock): time blocked on
+	// a feedback gate (FEEDBACK_PRE/FEEDBACK_POST human approval or review) is
+	// paused, not consumed, so a slow human approval cannot exhaust the budget
+	// and hollow out the remaining phases (the 2026-12-05 BlipBop failure).
+	totalBudget := time.Duration(0)
 	if e.config.Global.MaxTotalTime != "" {
 		if d, derr := time.ParseDuration(e.config.Global.MaxTotalTime); derr == nil && d > 0 {
-			deadline = time.Now().Add(d)
+			totalBudget = d
 		} else if derr != nil {
 			log.Printf("[V2] ignoring invalid max_total_time %q: %v", e.config.Global.MaxTotalTime, derr)
 		}
 	}
+	clock := newBudgetClock()
+	clock.resume()
+	deadline := func() time.Time {
+		if totalBudget <= 0 {
+			return time.Time{}
+		}
+		rem := clock.remaining(totalBudget)
+		if rem <= 0 {
+			return time.Now()
+		}
+		return time.Now().Add(rem)
+	}
+	e.budgetClock = clock
 
 	maxRepeat := e.config.Global.MaxRepeatedToolCalls
 	if maxRepeat <= 0 {
@@ -163,7 +180,7 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 	var runBudgetHit string
 
 	for e.state.CurrentPhaseIdx >= 0 && e.state.CurrentPhaseIdx < len(e.phases) {
-		if reason := e.budgetExceeded(deadline); reason != "" {
+		if reason := e.budgetExceeded(deadline()); reason != "" {
 			runBudgetHit = reason
 			e.emitEvent("workflow.budget_exhausted", map[string]any{"phase": e.phases[e.state.CurrentPhaseIdx].Name(), "reason": reason})
 			log.Printf("[V2] budget exhausted before phase: %s", reason)
@@ -241,7 +258,33 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 				_ = SaveWorkflowState(e.state, opts.StateDir)
 				_ = SaveCurrentWorkflowState(e.state, opts.StateDir)
 			}
+			e.budgetClock.pause()
 			e.WaitForResume(ctx, opts.StateDir)
+			// Budget never burns while blocked on a human gate: shift the
+			// deadline forward by the pause duration (budgetClock). The run
+			// context deadline (caller's WithTimeout) is a separate wall-clock
+			// safety net and still applies.
+			e.budgetClock.resume()
+			e.state.PauseReason = ""
+			if e.state.Status == StatusPaused {
+				// Context ended (or the 8h self-timeout fired) without approval:
+				// the engine is still paused. Do NOT sweep recordGate/Exit/advance
+				// and do NOT fall through to the default "completed" status —
+				// finalize honestly instead (fix for the hollow gl-1796509466 /
+				// gl-1796514965 runs).
+				log.Printf("[V2] run context ended while paused at %s: finalizing honestly", phaseName)
+				e.state.Status = StatusPaused
+				e.state.PauseReason = "Run ended while waiting for " + phaseName + " gate"
+				e.emitEvent("workflow.ended_paused", map[string]any{
+					"workflow": e.config.Name,
+					"run_id":   e.state.RunID,
+					"phase":    phaseName,
+					"reason":   "context deadline while paused",
+				})
+				_ = SaveWorkflowState(e.state, opts.StateDir)
+				_ = SaveCurrentWorkflowState(e.state, opts.StateDir)
+				return e.state, fmt.Errorf("workflow paused at %s when run context ended", phaseName)
+			}
 			if e.state.Status == StatusBlocked {
 				return e.state, fmt.Errorf("workflow blocked at %s: %s", phaseName, e.state.PauseReason)
 			}
@@ -264,7 +307,7 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 		phaseBudgetHit := false
 	iterLoop:
 		for iter := 0; (phase.MaxIterations() <= 0 || iter < phase.MaxIterations()) && (maxTotal <= 0 || totalIter < maxTotal); iter++ {
-			if reason := e.budgetExceeded(deadline); reason != "" {
+			if reason := e.budgetExceeded(deadline()); reason != "" {
 				runBudgetHit = reason
 				e.emitEvent("workflow.budget_exhausted", map[string]any{"phase": phaseName, "reason": reason})
 				log.Printf("[V2] budget exhausted in %s: %s", phaseName, reason)
@@ -595,7 +638,39 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 		e.state.Status = StatusRolledBack
 	case runBudgetHit != "":
 		e.state.Status = StatusBudgetExhausted
+	case e.state.Status == StatusPaused:
+		// Honest finalize (hollow-run fix): a run that ended while still paused
+		// (context deadline during a human gate) must NOT be reported as
+		// "completed" — keep StatusPaused and say so.
+		e.state.Status = StatusPaused
+		e.state.CompletedAt = ""
+		e.emitEvent("workflow.ended_paused", map[string]any{
+			"workflow": e.config.Name,
+			"run_id":   e.state.RunID,
+			"reason":   e.state.PauseReason,
+		})
+		if opts.StateDir != "" {
+			_ = SaveWorkflowState(e.state, opts.StateDir)
+			_ = SaveCurrentWorkflowState(e.state, opts.StateDir)
+		}
+		return e.state, fmt.Errorf("workflow still paused at %s when run ended", e.state.PauseReason)
 	default:
+		if !e.anyRealIterationRan() {
+			// Completed with zero LLM iterations anywhere AND no verification:
+			// this is the hollow sweep signature (all gates auto-recorded after
+			// a dead-context resume). Report honestly instead of celebrating.
+			e.state.Status = StatusPaused
+			e.state.PauseReason = e.state.PauseReason + " (ended without executing any phase)"
+			e.emitEvent("workflow.ended_hollow", map[string]any{
+				"workflow": e.config.Name,
+				"run_id":   e.state.RunID,
+			})
+			if opts.StateDir != "" {
+				_ = SaveWorkflowState(e.state, opts.StateDir)
+				_ = SaveCurrentWorkflowState(e.state, opts.StateDir)
+			}
+			return e.state, fmt.Errorf("workflow ended without executing any phase (hollow run)")
+		}
 		e.state.Status = StatusCompleted
 	}
 	e.state.CompletedAt = time.Now().UTC().Format(time.RFC3339)
@@ -898,9 +973,22 @@ func toolSignature(req *ToolRequest) string {
 // autonomous loop needs so a stuck or expensive run can't burn time or tokens
 // without limit. A zero deadline disables the time dimension; omitted token
 // ceilings remain unlimited.
+// anyRealIterationRan reports whether the LLM actually executed at least one
+// phase iteration across the whole run. Used to distinguish real completions
+// from the hollow finalize sweep (gates auto-recorded after a dead resume with
+// zero LLM work anywhere).
+func (e *Engine) anyRealIterationRan() bool {
+	for _, ps := range e.state.PhaseStates {
+		if ps.Iterations > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) budgetExceeded(deadline time.Time) string {
 	if !deadline.IsZero() && time.Now().After(deadline) {
-		return fmt.Sprintf("max_total_time exceeded (%s)", e.config.Global.MaxTotalTime)
+		return fmt.Sprintf("max_total_time exceeded (%s active)", e.config.Global.MaxTotalTime)
 	}
 	if max := e.config.Global.MaxTotalTokens; max > 0 {
 		if used := e.state.GetTotalTokens(); used >= max {

@@ -80,7 +80,7 @@ func TestDriveHappyPath(t *testing.T) {
 		<-emitter.paused
 		engine.GetExternalEventChannel() <- ExternalEvent{
 			Type: "approval", Source: "test",
-			Data: map[string]any{"decision": "approved"},
+			Data: map[string]any{"decision": "approved", "reviewer": "ema"},
 		}
 	}()
 
@@ -122,9 +122,9 @@ func TestDriveIterateOnChangesRequested(t *testing.T) {
 	go func() {
 		ch := engine.GetExternalEventChannel()
 		<-emitter.paused
-		ch <- ExternalEvent{Type: "approval", Source: "test", Data: map[string]any{"decision": "changes_requested"}}
+		ch <- ExternalEvent{Type: "approval", Source: "test", Data: map[string]any{"decision": "changes_requested", "reviewer": "ema"}}
 		<-emitter.paused
-		ch <- ExternalEvent{Type: "approval", Source: "test", Data: map[string]any{"decision": "approved"}}
+		ch <- ExternalEvent{Type: "approval", Source: "test", Data: map[string]any{"decision": "approved", "reviewer": "ema"}}
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
