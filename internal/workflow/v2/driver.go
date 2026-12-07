@@ -578,7 +578,16 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 		}
 
 		if !completed && !e.state.RolledBack() {
-			if e.gatePasses(phaseName) {
+			// V59: a BLOCKING verification failure recorded this phase vetoed the
+			// mid-loop gate pass; the post-loop re-check must not silently
+			// green-light the phase (gl-1796613279: failing go_test_all was waved
+			// through by the 0-task auto-pass). Phase falls through to its
+			// fallback policy instead of completing as if verified.
+			if v := e.state.Verification; v != nil && !v.Passed && e.phaseVerificationBlocking(phaseName) {
+				e.emitEvent("phase.fallback", map[string]any{"phase": phaseName, "reason": "blocking_verification_failed"})
+				e.state.SetPhaseStatus(phaseName, PhaseStatusFallback)
+				log.Printf("[V2] %s: post-loop gate auto-pass vetoed by failing blocking verification (profile=%s), phase set to fallback", phaseName, v.Profile)
+			} else if e.gatePasses(phaseName) {
 				completed = true
 			} else {
 				reason := "max_iterations_reached"
@@ -845,6 +854,14 @@ func (e *Engine) runVerification(ctx context.Context, phaseName string, messages
 		"VERIFICATION FAILED: profile %q exited %d. The code you committed does not pass. Fix the failure below, then commit and push the fix.\n%s",
 		profile, outcome.ExitCode, truncate(outcome.Summary, 2000))})
 	return cfg.Verification.Blocking
+}
+
+// phaseVerificationBlocking reports whether the named phase configures a
+// blocking verification profile. Used by the post-loop gate re-check so a
+// recorded blocking failure can veto a silent auto-pass.
+func (e *Engine) phaseVerificationBlocking(phaseName string) bool {
+	cfg := e.config.GetPhase(phaseName)
+	return cfg != nil && cfg.Verification != nil && cfg.Verification.Blocking
 }
 
 // handleRunValidation services a model-issued run_validation tool call by running
