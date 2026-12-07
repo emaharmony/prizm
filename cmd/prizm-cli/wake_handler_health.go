@@ -422,6 +422,16 @@ func (wh *WakeHandler) checkSchedulerRegistration() []healthFinding {
 	}
 	content := string(raw)
 
+	// Logrotate truncates the live log (archiving prior content into
+	// ~/Library/Logs/prizm-archive/) — the boot markers land in the archive
+	// while the live log only holds post-rotation lines. When the live log
+	// lacks any boot marker, consult the newest archive files too.
+	if !strings.Contains(content, "Starting Prizm") {
+		if archived := bootMarkerArchiveContent(logPath); archived != "" {
+			content = content + "\n" + archived
+		}
+	}
+
 	// Only the most recent boot matters: find the last "Starting Prizm" marker.
 	bootIdx := strings.LastIndex(content, "Starting Prizm")
 	if bootIdx < 0 {
@@ -451,6 +461,51 @@ func (wh *WakeHandler) checkSchedulerRegistration() []healthFinding {
 		}
 	}
 	return findings
+}
+
+// bootMarkerArchiveContent returns recent archived log content (newest first,
+// capped) for boot-marker scans when the live log was truncated by logrotate.
+func bootMarkerArchiveContent(liveLogPath string) string {
+	archiveDir := filepath.Join(os.Getenv("HOME"), "Library", "Logs", "prizm-archive")
+	entries, err := os.ReadDir(archiveDir)
+	if err != nil {
+		return ""
+	}
+	// Only consider archives for the live log's own basename (guards against
+	// foreign logs landing in the archive dir).
+	prefix := filepath.Base(liveLogPath) + "."
+	var candidates []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		// Names look like prizm.log.YYYYMMDD — sort naturally (lexicographic
+		// order equals chronological order for zero-padded stamps).
+		candidates = append(candidates, name)
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	sort.Strings(candidates)
+	// Scan newest archives first; stop once we have boot-marker evidence.
+	const maxArchives, maxBytes = 3, 2 << 20 // 2 MiB per archive
+	var merged []byte
+	for i := len(candidates) - 1; i >= 0 && len(candidates)-i <= maxArchives; i-- {
+		data, err := os.ReadFile(filepath.Join(archiveDir, candidates[i]))
+		if err != nil {
+			continue
+		}
+		if len(data) > maxBytes {
+			data = data[len(data)-maxBytes:]
+		}
+		merged = append(merged, '\n')
+		merged = append(merged, data...)
+		if strings.Contains(string(merged), "Starting Prizm") {
+			return string(merged)
+		}
+	}
+	return ""
 }
 
 // checkBinaryDrift flags when the running binary is older than the newest

@@ -556,6 +556,19 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 						continue
 					}
 				}
+				// Bug-⑧ fix: the opportunistic path is a gate-pass route too. A
+				// phase with blocking verification must run the objective check
+				// here as well — gl-1796616404 auto-passed "No tasks in plan."
+				// on this path with zero verification runs.
+				if e.runVerification(ctx, phaseName, &messages) {
+					if e.verificationAttemptsExhausted() {
+						e.doRollback(ctx, fmt.Sprintf("blocking verification failed %d times in %s", e.state.Verification.Attempts, phaseName))
+						e.state.SetPhaseStatus(phaseName, PhaseStatusFallback)
+						break iterLoop
+					}
+					hasCommitted, hasPushed = false, false
+					continue
+				}
 				if e.gatePasses(phaseName) {
 					completed = true
 					break iterLoop
