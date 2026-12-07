@@ -187,6 +187,11 @@ type FreewillConfig struct {
 	// NotifyAllowUserIDs restricts who may exercise the Approve/Deny buttons on
 	// notification cards. Empty = no buttons rendered (card-only notifications).
 	NotifyAllowUserIDs []string `yaml:"notify_allow_user_ids,omitempty"`
+	// NotifyReviewPingUserID optionally appends a Discord mention of this user
+	// to terminal execution cards (completed/failed/cancelled/recovery-uncertain)
+	// so an external reviewer (e.g. OpenClaw-side Lumi) is triggered to check
+	// the work. Empty = no review ping appended.
+	NotifyReviewPingUserID string `yaml:"notify_review_ping_user_id,omitempty"`
 }
 
 type FreewillTaskSurpriseOutcome string

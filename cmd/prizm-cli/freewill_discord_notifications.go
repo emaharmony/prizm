@@ -22,6 +22,7 @@ type freewillDiscordSink struct {
 	channelID    string
 	failuresID   string
 	allowUserIDs []string
+	reviewPingID string
 }
 
 func newFreewillDiscordSink(bot discordBotClient, channelID string, allowUserIDs []string) *freewillDiscordSink {
@@ -38,6 +39,16 @@ func (s *freewillDiscordSink) routingChannelFor(eventType string) string {
 	return s.channelID
 }
 
+// freewillReviewPingEvents are the terminal execution events whose cards
+// append the reviewer ping (when notify_review_ping_user_id is set). Proposals,
+// decisions and policy events are excluded: they already expect Ema's action.
+var freewillReviewPingEvents = map[string]struct{}{
+	"prism.freewill.execution.completed":          {},
+	"prism.freewill.execution.failed":             {},
+	"prism.freewill.execution.cancelled":          {},
+	"prism.freewill.execution.recovery_uncertain": {},
+}
+
 // freewillTerminalFailureEvents are the execution-terminal events that route
 // to the dedicated failures channel when one is configured.
 var freewillTerminalFailureEvents = map[string]struct{}{
@@ -51,6 +62,9 @@ func (s *freewillDiscordSink) NotifyFreewill(ctx context.Context, n multiagent.F
 	content, buttons := formatFreewillNotification(n, s.allowUserIDs)
 	if content == "" {
 		return nil
+	}
+	if _, ping := freewillReviewPingEvents[n.EventType]; ping && s.reviewPingID != "" {
+		content += fmt.Sprintf("\n→ <@%s> please review", s.reviewPingID)
 	}
 	channel := s.routingChannelFor(n.EventType)
 	if err := s.bot.Send(&discordbot.OutboundMessage{ChannelID: channel, Content: content, Buttons: buttons}); err != nil {
