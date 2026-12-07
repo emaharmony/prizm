@@ -110,8 +110,12 @@ func feedbackButtonPayload(customID, reviewer string) (map[string]any, bool) {
 	if reviewer == "" {
 		reviewer = "discord"
 	}
+	// Bug-⑤ fix: gate semantics determine event type. FEEDBACK_PRE is an
+	// APPROVAL gate; FEEDBACK_POST is a REVIEW gate.
 	respType := "feedback_response"
-	if gate == "post" {
+	if gate == "pre" {
+		respType = "approval_response"
+	} else if gate == "post" {
 		respType = "review_response"
 	}
 	return map[string]any{

@@ -598,13 +598,19 @@ func parseTasks(text string, state *WorkflowState) {
 		success := ""
 		var dependsOn []string
 
+		// Bug-fix: many models emit "TASK: id | free description text | agent"
+		// without the labeled prefixes. Treat the first unlabeled segment as the
+		// description and the next unlabeled one as the success criteria so
+		// label-free TASK lines still produce fully populated tasks.
+		var unlabeled []string
 		for _, part := range parts[1:] {
 			part = strings.TrimSpace(part)
-			if strings.HasPrefix(part, "description:") {
+			switch {
+			case strings.HasPrefix(part, "description:"):
 				desc = strings.TrimSpace(strings.TrimPrefix(part, "description:"))
-			} else if strings.HasPrefix(part, "agent:") {
+			case strings.HasPrefix(part, "agent:"):
 				agent = strings.TrimSpace(strings.TrimPrefix(part, "agent:"))
-			} else if strings.HasPrefix(part, "depends_on:") {
+			case strings.HasPrefix(part, "depends_on:"):
 				deps := strings.TrimSpace(strings.TrimPrefix(part, "depends_on:"))
 				deps = strings.Trim(deps, "[]")
 				for _, d := range strings.Split(deps, ",") {
@@ -613,9 +619,17 @@ func parseTasks(text string, state *WorkflowState) {
 						dependsOn = append(dependsOn, d)
 					}
 				}
-			} else if strings.HasPrefix(part, "success:") {
+			case strings.HasPrefix(part, "success:"):
 				success = strings.TrimSpace(strings.TrimPrefix(part, "success:"))
+			case part != "":
+				unlabeled = append(unlabeled, part)
 			}
+		}
+		if desc == "" && len(unlabeled) > 0 {
+			desc = unlabeled[0]
+		}
+		if success == "" && len(unlabeled) > 1 {
+			success = unlabeled[1]
 		}
 
 		task := PlanTask{

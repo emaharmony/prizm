@@ -42,9 +42,9 @@ func TestBuildFeedbackButtons(t *testing.T) {
 }
 
 func TestFeedbackButtonPayload(t *testing.T) {
-	// pre/approve → feedback_response/approved
+	// pre/approve → approval_response/approved (bug-⑤: pre gate is approval semantics)
 	p, ok := feedbackButtonPayload("prizmfb:pre:approve:gl-9", "ema")
-	if !ok || p["type"] != "feedback_response" || p["decision"] != "approved" || p["workflow_id"] != "gl-9" || p["reviewer"] != "ema" {
+	if !ok || p["type"] != "approval_response" || p["decision"] != "approved" || p["workflow_id"] != "gl-9" || p["reviewer"] != "ema" {
 		t.Fatalf("pre/approve payload wrong: %v ok=%v", p, ok)
 	}
 	// post/changes → review_response/changes_requested

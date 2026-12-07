@@ -1797,6 +1797,7 @@ func (s *Server) handleWorkflowFeedback(w http.ResponseWriter, r *http.Request) 
 		Notes      string         `json:"notes"`
 		WorkflowID string         `json:"workflow_id"`
 		Dimensions map[string]any `json:"dimensions"`
+		Gate       string         `json:"gate"` // Bug-⑤: "pre" (approval) | "post" (review); empty uses legacy heuristic
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxRequestBytes)).Decode(&req); err != nil {
 		writeJSONError(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
@@ -1806,9 +1807,17 @@ func (s *Server) handleWorkflowFeedback(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, "decision is required (approved | changes_requested | rejected)", http.StatusBadRequest)
 		return
 	}
+	// Bug-⑤ fix: gate field is authoritative when provided.
 	msgType := "feedback_response"
-	if req.Reviewer != "" {
+	switch req.Gate {
+	case "pre":
+		msgType = "approval_response"
+	case "post":
 		msgType = "review_response"
+	default:
+		if req.Reviewer != "" {
+			msgType = "review_response"
+		}
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"type":        msgType,

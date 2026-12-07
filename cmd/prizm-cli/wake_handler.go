@@ -2967,9 +2967,18 @@ func (wh *WakeHandler) RunGatedLoop(ctx stdcontext.Context, project *orchestrato
 			}
 			decision, _ := payload["decision"].(string)
 			reviewer, _ := payload["reviewer"].(string)
+			// Bug-⑤ fix: an explicit type field is authoritative. Legacy
+			// payloads without a type use reviewer presence as a heuristic.
 			extType := "approval"
-			if reviewer != "" || payload["type"] == "review_response" {
+			switch payload["type"] {
+			case "approval_response":
+				extType = "approval"
+			case "review_response":
 				extType = "review"
+			default:
+				if reviewer != "" {
+					extType = "review"
+				}
 			}
 			evt := v2.ExternalEvent{
 				Type:          extType,
