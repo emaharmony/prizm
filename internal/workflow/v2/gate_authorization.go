@@ -114,6 +114,28 @@ func (e *Engine) identityAliases() map[string][]string {
 	return e.config.Global.ApproverAliases
 }
 
+// canonicalIdentity maps an accepted alias to its canonical identity so
+// status records use one stable key. Falls back to the normalized input when
+// the claimant is not an alias of any accepted identity.
+func canonicalIdentity(claimant string, accepted []string, aliases map[string][]string) string {
+	c := normalizeIdentityRaw(claimant)
+	for _, a := range accepted {
+		an := normalizeIdentityRaw(a)
+		if an == "" {
+			continue
+		}
+		if an == c {
+			return an
+		}
+		for _, alias := range aliases[an] {
+			if normalizeIdentityRaw(alias) == c {
+				return an
+			}
+		}
+	}
+	return c
+}
+
 // e-level wrappers used by handleExternalEvent (keep call sites terse).
 func (e *Engine) normalizeIdentity(id string) (string, error) { return normalizeIdentityRaw(id), nil }
 

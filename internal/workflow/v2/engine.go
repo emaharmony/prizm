@@ -438,8 +438,15 @@ func (e *Engine) handleExternalEvent(evt ExternalEvent, phaseName string) {
 		}
 		decision, _ := evt.Data["decision"].(string)
 		reviewer, _ := evt.Data["reviewer"].(string)
+		acceptedReviewers := e.gateReviewers(phaseName)
+		// Bug-⑥ fix: reviews submitted under an accepted alias (e.g. Discord
+		// username "rhemma" for required reviewer "ema") must be recorded
+		// under the CANONICAL reviewer key, otherwise AllReviewersApproved
+		// never fires — the alias-approved review is invisible to the gate and
+		// the run pauses forever with no rejection logged.
+		reviewer = canonicalIdentity(reviewer, acceptedReviewers, e.identityAliases())
 		reviewer, _ = e.normalizeIdentity(reviewer)
-		if !e.identityAllowed(reviewer, e.gateReviewers(phaseName)) {
+		if !e.identityAllowed(reviewer, acceptedReviewers) {
 			log.Printf("[V2] review REJECTED for %s: identity %q is not a required reviewer (reviewers=%v)", phaseName, reviewer, e.gateReviewers(phaseName))
 			e.emitEvent("gate.unauthorized", map[string]any{
 				"run_id":   e.state.RunID,
