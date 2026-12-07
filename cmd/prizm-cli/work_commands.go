@@ -130,7 +130,7 @@ func (cc *conversationContext) handleWorkflowFeedbackCommand(msg *discordbot.Inb
 	}
 	reviewer = firstNonEmptyCommandArg(msg.UserName, msg.UserID, "discord")
 	return cc.publishWorkflowFeedback(msg.ChannelID, map[string]any{
-		"type":        "feedback_response",
+		"type":        "approval_response",
 		"decision":    decision,
 		"workflow_id": workflowID,
 		"reviewer":    reviewer,
