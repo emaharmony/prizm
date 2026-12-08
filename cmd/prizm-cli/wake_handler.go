@@ -181,7 +181,7 @@ Be thorough, proactive, and fast. START WITH A TOOL CALL, not prose.`,
 		SkipLLM:   true, // pure gh API scan + state compare, zero tokens
 	},
 	"workflow_health_check": {
-		Prompt:    ``, // unused: direct action, no LLM
+		Prompt: ``, // unused: direct action, no LLM
 		// Fallback ping target; override per-deployment via the job payload:
 		//   payload: { action: workflow_health_check, channel: "<discord-id>" }
 		ChannelID: "1526378127528427602",
@@ -413,7 +413,7 @@ func (wh *WakeHandler) handleWorkflowStart(req workstart.Request) {
 	if wh.bot != nil && channel != "" {
 		wh.bot.Send(&discordbot.OutboundMessage{
 			ChannelID: channel,
-			Content:   fmt.Sprintf("🔁 **Gated Loop**\n\n%s", cleanForDiscord(content)),
+			Content:   fmt.Sprintf("🔁 **Gated Loop**\n\n%s", wh.appendReviewPing(cleanForDiscord(content))),
 		})
 	}
 	pid := "default"
@@ -920,7 +920,6 @@ You can create branches, commit changes, push to remote, and open PRs. You are n
 	log.Printf("[WAKE] completed action %q (tokens: prompt=%d, completion=%d)", action, promptTokens, completionTokens)
 }
 
-
 // resolveWakeChannel determines the ping destination for a wake action.
 // Precedence (highest wins):
 //  1. `channel` key in the scheduler job payload (per-invocation)
@@ -937,6 +936,7 @@ func resolveWakeChannel(cfg *orchestrator.Config, action, fallback string, paylo
 	}
 	return fallback
 }
+
 // handleDirectAction processes actions that don't need LLM inference.
 // Currently only supports check_prs, which runs gh pr list directly.
 func (wh *WakeHandler) handleDirectAction(action string, actionDef wakeAction, firedAt string) {
@@ -1608,6 +1608,23 @@ func (wh *WakeHandler) notifyPendingApprovals(channelID string) {
 // before posting to Discord. The LLM sometimes generates natural language
 // with embedded {"type":"tool_request",...} JSON — this removes that JSON
 // so Discord readers see clean text.
+// appendReviewPing appends the configured reviewer mention (freewill
+// notify_review_ping_user_id) to a terminal gated-loop summary so the external
+// reviewer (OpenClaw-side Lumi) is triggered to check the completed work —
+// same contract as the freewill notification cards, extended to workflow.start
+// runs which post directly to the project channel instead of the notification
+// service. Whitespace-only content is left untouched.
+func (wh *WakeHandler) appendReviewPing(content string) string {
+	pingID := ""
+	if wh.cfg != nil {
+		pingID = wh.cfg.Freewill.NotifyReviewPingUserID
+	}
+	if pingID == "" || strings.TrimSpace(content) == "" {
+		return content
+	}
+	return content + fmt.Sprintf("\n→ <@%s> please review", pingID)
+}
+
 func cleanForDiscord(text string) string {
 	// Remove any {"type":"tool_request"...} blocks
 	for {
