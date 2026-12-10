@@ -112,7 +112,27 @@
 
 ---
 
-## Cross-cutting fix strategy (small, ordered, no architecture rewrite)
+## P-9 · No idempotency on work-start / request acceptance (duplicate tasks) — **added 12/10, Ema-reported**
+
+**Observed (Ema, 14:58):** "if I accept 2 requests it'll put down 2 identical tasks." Confirmed structurally in code: `workstart.Request` (`internal/workstart/request.go`) carries **no request ID / idempotency key** — every accepted submission (Discord command, API, CLI→NATS `prizm.workflow.start`) is treated as new work. `handleWorkflowStart` (`wake_handler.go:2834`) mints a fresh `gl-<unix>` run ID per call and dispatches unconditionally; there is **no active-run guard, no prompt/fingerprint match against running or paused runs, no reply-key**. Two accepted requests (fast double-click on the start command, API/CLI retry, or the same directive sent on two surfaces) ⇒ **two gated runs, each planning the same task list** — the duplicated-tasks symptom Ema hit. `prizm.log` 12/10 corroborates the multi-surface card topology (same run's Approve button existed in multiple channels; any surface can re-submit).
+
+**Adjacent surfaces checked (not the bug, but part of the contract):**
+- Feedback-gate double-approval IS defended within one run+phase (`gateEventMismatch` rejects approvals arriving during non-gate phases; `SetFeedbackPreStatus` is a map write = idempotent) — but nothing rejects a duplicate *start*.
+- Freewill lane has request fingerprints (`freewillRequestFingerprint`) and a per-actor admission guard ("Freewill actor admission conflicts with an active intention", seen all 12/10 in the log) — but the guard is per-actor, not per-content: two *different* runs carrying an identical intention are both addable.
+- File-write approvals enforce `IdempotencyKey` (64-hex, patch mutations only) — the one place the pattern exists; it just never spread to work-start.
+
+**Root cause:** work-start predates the durable-event layer (`event.OutboxCommand`/`approval.IdempotencyKey` both exist and dedupe elsewhere); it was never retrofitted with a client-supplied dedupe key, and the runtime applies no content-level guard on its behalf.
+
+**Proposed change (BEST fix):** make work-start an idempotent command end-to-end:
+1. **Client-side key (source of truth):** `workstart.Request` gains `request_id` (client-supplied; Discord = interaction/message ID, API = caller UUID, CLI = random once). Any transport WITHOUT a key is rejected (fail-closed) rather than auto-synthesized — silent synthesis is what recreates duplicates today.
+2. **Server-side acceptance ledger:** the wake handler maintains a small SQLite/file ledger keyed by `request_id` (same pattern as `command_outcomes UNIQUE(delivery_key, sequence)`): first accept → creates the run and stores `request_id → run_id`; repeat accept → returns the EXISTING `run_id` and posts "already accepted as `gl-…`" to the requester, no second run.
+3. **Content guard (belt+braces, optional but recommended):** before minting a run, fingerprint `(project_id, normalized_prompt)`; if an ACTIVE (`paused/running`) run with the same fingerprint exists, refuse with "identical run already active (`gl-…`)" unless `force=true`.
+
+**Acceptance test:** submit the same directive twice (same `request_id`) ⇒ exactly one `gl-` run, second response names the existing run; two different `request_id`s with identical `(project, prompt)` while the first is active ⇒ second refused (or `force` required); regression: distinct prompts with distinct keys still run independently.
+
+— end P-9 —
+
+## Cross-cutting fix strategy
 
 | Order | Change | Why first |
 |---|---|---|
@@ -121,6 +141,7 @@
 | 3 | P-4a/P-4c + P-5a (declared validation, required reads) | makes "I ran it" real; reuses existing validation-profile plumbing (`validation_profiles` in prizm.yaml) |
 | 4 | P-3a (baseline verify) | one-time engine addition; prevents the entire class of stale-baseline errors |
 | 5 | P-6a/P-6b/P-6c (card quality) | reviewer experience; after mechanical truth-telling is in |
+| 6 | **P-9 (work-start idempotency)** | Ema-reported duplicate-task bug; request_id + acceptance ledger + content guard; fail-closed on keyless transports |
 
 **Sequencing principle:** every change is fail-closed and mechanical (hashes, file existence, exit codes, git queries) — no new model judgment. Each is independently ship-able behind its own PR with a repro test.
 
