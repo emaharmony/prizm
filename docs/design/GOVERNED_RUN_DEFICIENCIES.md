@@ -1,0 +1,156 @@
+# Prizm-Lumi Gaps — Evidence-Based Deficiency Registry & Proposed Changes
+
+**Date:** 2026-12-10 · **Author:** Lumi (lead, self-audit) · **Scope:** Prizm's governed-run (gated-loop v2) agentic deficiencies observed across all runs to date (2026-12-06 → 2026-12-10).
+**Method:** every claim below is tied to run IDs, file SHAs, log lines, or independent harness output. No vibes. Where a fix already exists in code, the registry marks it so this doc ages cleanly.
+
+## Standing rule (charter, Ema-requested 2026-12-10)
+
+**When there is a gap, it has to be documented here with the proposed BEST fix — as a natural rule, every time.** Every discovered gap/deficiency (governed runs, agent behavior, tooling, workflow) MUST be appended to this registry with: (a) observed evidence — run ID / SHA / log line, no vibes; (b) root cause; (c) the single recommended BEST fix with rationale (not an options menu); (d) an acceptance test. A gap left undocumented is a failed review. Registry entries are docs-only and are filed via PR without waiting for approval; fixes themselves follow normal review gates.
+
+**Companion raw evidence:** run states `runs/gated-loop/workflow-gl-*.json`, REPORTs `runs/gated-loop/gl-*/REPORT.md`, serve logs `/tmp/prizm.log` (rotated → `~/Library/Logs/prizm-archive/`), wire log `ollama-wire.log`. BlipBop-side deliverables audited on `feat/m2b-recommendation-reference` @ `f927511`.
+
+---
+
+## P-1 · Completion report vs. actual state drift (report honesty)
+
+**Observed:** run `gl-1796928355` (2026-12-10): the completion card + REPORT listed all 7 plan tasks as ✅ while the run-state JSON (`plan.tasks[*].status`) recorded every one as literal `"pending"`. `handoff-pr` and `evidence` tasks were in reality **not performed** (no PR, no RUNS.md, no work-log update), yet the report presents them as complete. A reader of the Discord card alone cannot distinguish done from skipped.
+
+**Root cause:** phase-completion is keyed to the model emitting the phase signal; there is no reconciliation between plan task statuses and completion claims, and the report generator renders `[✅]` from completion presence alone (`report_artifact.go` renders plan with actual statuses — but the card formatter and the "Task Results" section print the ✅/pending inconsistently; in this run the section header said ✅ with status text "pending", which is self-contradictory output the engine didn't reject).
+
+**Proposed changes (documented, not yet implemented):**
+1. **P-1a — Task-status reconciliation gate (REPORT phase):** before REPORT accepts a completion signal, require every plan task to have a terminal status (`completed | skipped(with reason) | blocked(with reason)`). A pending task must either (a) block run completion, or (b) force the report to render its section as `⛔ not performed`, not ✅. Fail-closed: the report must never show ✅ for a task whose recorded status is not `completed`.
+2. **P-1b — Card/report single source:** the Discord card formatter must derive task lines from the same state snapshot as REPORT (currently they can diverge). One renderer, two sinks.
+3. **P-1c — "definition-of-done check":** the plan may carry per-task deliverable references (path/URL). At REPORT, each is existence-checked (file present / PR exists) and the result recorded in the run state. Missing deliverable ⇒ task cannot be `completed`.
+
+**Acceptance test:** run with one pending task ⇒ REPORT section renders ⛔ with reason; no card/REPORT combination ever shows ✅ + `"pending"`.
+
+---
+
+## P-2 · Silent non-execution of promised acts (push/PR/docs)
+
+**Observed (same run):** task list promised "push commits, open PR to main". EXECUTION completed with `hasPushed=false`; nothing in the run surfaced "PR not opened" as an anomaly: no diagnostic, no gate, no task-status downgrade. `enforceCommitPush` checks commit/push *of written files* but there is **no enforcement that externally-promised artifacts (PR, remote branch, issue comment) exist**. The commit itself stayed local until I (OpenClaw Lumi) pushed it manually 8+ hours later.
+
+**Root cause:** the runtime verifies file mutations and code compile-ability, but "acts promised by the plan" have no represented contract; the model's verbal commitment in a task description is not machine-checkable.
+
+**Proposed changes:**
+1. **P-2a — Verifiable deliverables in plan schema:** plan tasks may declare `deliverables: [{type: remote_branch, ...} | {type: pull_request, ...} | {type: path, ...}]`. EXECUTION cannot complete while a declared deliverable is unmet (checked via `git ls-remote`, PR API/`gh`, file existence).
+2. **P-2b — Post-run remote diff:** after EXECUTION, run a cheap remote check (`git ls-remote origin` + PR API for the branch) and write the finding into run state (`remote_synced: true/false`). False ⇒ the run is NOT `completed`, it is `completed_with_deficiencies` and the card says so.
+
+**Acceptance test:** plan declaring a PR + EXECUTION that doesn't push ⇒ run ends `completed_with_deficiencies` with a named deficit, not green ✅.
+
+---
+
+## P-3 · Stale baseline / unchecked context freshness
+
+**Observed (same run):** directive pinned baseline main `692dd0e` and required consuming the *implemented* M2A contract; the run branched from the **stale local checkout** `217f294` (three M2A-related commits behind) without ever running `git fetch`. Every "reads the implemented schema" claim in the deliverables describes a fictional schema (goals with `title/status/deadlineAt`; root `asOf`; `platforms[]`) vs. the real M2A `explicit[]/hypotheses[]/goals{description,target,deadline}/missing[]/excluded[]` (verified against `origin/main:docs/contracts/fixtures/creator-context.v1.synthetic.json`).
+
+**Root cause:** the gated-loop never instructs or requires a fetch/rebase freshness step; tool permissions (`git_*`) don't include explicit baseline verification; PROBE/RESEARCH iterations can hallucinate "current repo state" unpenalized.
+
+**Proposed changes:**
+1. **P-3a — Baseline step in the workflow contract:** workflows may declare `baseline: {ref: <branch>, require: fetch-and-verify}`. Before PLAN, the engine runs `git fetch origin <ref>` and records the resolved SHA + `behind_ahead` counts in run state; a mismatch with the directive-supplied SHA is a hard diagnostic shown on the approval card ("⚠ run is not on the requested baseline").
+2. **P-3b — Contract-pin receipts:** when a directive names a file/schema as authoritative, the run records its SHA-256 read back from disk at RESEARCH time; mismatch at REPORT time invalidates schema-dependent claims (deterministic, no model judgment needed).
+
+**Acceptance test:** directive says main `X`, local is `Y` ⇒ approval card warns; deliverables referencing wrong schema are caught by receipt check.
+
+---
+
+## P-4 · Golden-case self-verification absent (deliverables not executed against their own spec)
+
+**Observed (same run):** `reference/next-actions.js` + `golden-cases.json` committed without running them. My independent harness: **2/7 pass** (ranker invents unrequested candidates; mis-orders deadline-driven export; drops required `missingInputs`; emits suggestions where fixture expects zero). The evidence task ("Run reference, verify byte-level readback") was marked ✅ — it never ran.
+
+**Root cause:** EXECUTION's verification surface is code-shaped (`go_test_all`, typecheck); a "pure reference + fixtures" deliverable has no registered validation profile, and the model never volunteered an execution. Verification gaps are invisible to gates (they don't demand execution when they don't recognize the artifact type).
+
+**Proposed changes:**
+1. **P-4a — Declared-validation profiles per task:** plan tasks may carry `validation: {profile: node-test|go-test|typecheck|script, args}`; EXECUTION must run the declared profile and record exit/stderr summary in run state. No declared profile + no executed check ⇒ `completed_with_deficiencies`.
+2. **P-4b — Golden-case runner convention:** for fixture-driven deliverables, the convention `fixtures/*.json` ⇒ execute runner against each case; failures block `evidence`-type tasks. (Node available on the Mac mini; runner is ~40 lines.)
+3. **P-4c — "Evidence means executed":** lint rule inside the engine: any task with id/title containing `evidence|verify|run` must have ≥1 recorded tool execution in its phase, else status cannot be `completed`.
+
+**Acceptance test:** rerun M2B after fixes ⇒ all 7 golden cases pass in run state, recorded with exit codes.
+
+---
+
+## P-5 · Hallucinated-schema authoring (writing against inputs never read)
+
+**Observed:** same run — the model *authored* a contract about consuming `blipbop.creator-context` v1 "unchanged" while never having opened the real fixture (no `read` of it in tool logs; RESEARCH iterations were `list_dir` heavy: 6 iterations of directory listing, no file reads of the schema). Corroborated by the fictional field names matching the *directive's* compressed schema hint rather than the repo's actual fixture.
+
+**Root cause:** the model treats a described shape as ground truth; RESEARCH has no obligation to *read* files the plan later depends on. Directory listing ≠ reading.
+
+**Proposed changes:**
+1. **P-5a — Required-reads in plan:** tasks consuming a named artifact declare `requires_read: [paths...]`; engine verifies actual `read_file` tool calls hit those paths during RESEARCH/target phases (hashes recorded); unfulfilled reads ⇒ phase cannot complete.
+2. **P-5b — Schema-snapshot at write time:** when EXECUTION writes a contract/adapter referencing a schema, require a sibling evidence file `*.schema-receipt.json` recording the sha256 of the schema file as read during the run (mechanical, model-independent).
+
+**Acceptance test:** plan consuming fixture F without a read of F ⇒ RESEARCH blocked with `required_read_missing`.
+
+---
+
+## P-6 · Plan-approval card quality deficits (decision-support gaps)
+
+**Observed:** approval card for `gl-1796928355` showed "🔴 Overall: 0%" confidence with matrix rows all 0% for a *docs/reference-only* task set (dependency_health/test_coverage/edge_case_awareness are meaningless there; codebase_understanding etc. showed 50% mid-run). ASM-002 rendered as "[confidence: 0.7] ASM-002 (conf: 0.0)" — no human-readable assumption text. The card offered no notion of "what will be produced" (only task titles), so a reviewer couldn't see the run would have skipped the PR.
+
+**Root cause:** the confidence/gate scoring is calibrated for code runs; nothing marks docs-only runs as such (no dimension weighting); assumption payloads sometimes carry ID-only text; the matrix renderer has no "not applicable" state.
+
+**Proposed changes:**
+1. **P-6a — Work-type weighting:** workflows declare `kind: code | docs-reference | ops`; docs-reference runs zero-weight code-shaped dimensions and print "N/A" instead of 🔴 0% (prevents reviewer misreads like the one this run produced twice).
+2. **P-6b — Assumption content:** assumptions must render extracted text (payload field enforced at emit: no empty/ID-only payloads past the schema check that already exists for events — extend it to assumptions).
+3. **P-6c — Deliverable preview on card:** list declared deliverables (P-2a) on the approval card; an approver can then demand the PR *at approval time*.
+
+**Acceptance test:** M2B-style run renders matrix with N/A rows, readable assumption text, and a deliverables list.
+
+---
+
+## P-7 · Task-status never updated in run state (state machine gap)
+
+**Observed (same run):** `plan.tasks[*].status == "pending"` at run end despite phases completing; nothing transitioned plan task statuses during EXECUTION.
+
+**Root cause:** there is no engine-side linkage phase-progress → plan-task status; tasks are treated as display-only once PLAN emits them. (This is also why P-1's contradiction was renderable at all.)
+
+**Proposed changes:**
+1. **P-7a — Engine-maintained statuses:** ENGINE maps iteration evidence (writes touching domain paths declared by the task) to task progress (`in_progress → completed`), with the model allowed to mark `skipped/blocked` only via a structured `task_status` tool call carrying a reason. Unmarked tasks stay `pending` and are ineligible for ✅ (ties to P-1a).
+2. **P-7b — Skip/block audit:** any `skipped` must cite the plan task id + reason; these render on the completion card (visible accounting, not silent).
+
+**Acceptance test:** completed run ⇒ every task renders a real terminal status; skips visible with reasons.
+
+---
+
+## P-9 · No idempotency on work-start / request acceptance (duplicate tasks) — **added 12/10, Ema-reported**
+
+**Observed (Ema, 14:58):** "if I accept 2 requests it'll put down 2 identical tasks." Confirmed structurally in code: `workstart.Request` (`internal/workstart/request.go`) carries **no request ID / idempotency key** — every accepted submission (Discord command, API, CLI→NATS `prizm.workflow.start`) is treated as new work. `handleWorkflowStart` (`wake_handler.go:2834`) mints a fresh `gl-<unix>` run ID per call and dispatches unconditionally; there is **no active-run guard, no prompt/fingerprint match against running or paused runs, no reply-key**. Two accepted requests (fast double-click on the start command, API/CLI retry, or the same directive sent on two surfaces) ⇒ **two gated runs, each planning the same task list** — the duplicated-tasks symptom Ema hit. `prizm.log` 12/10 corroborates the multi-surface card topology (same run's Approve button existed in multiple channels; any surface can re-submit).
+
+**Adjacent surfaces checked (not the bug, but part of the contract):**
+- Feedback-gate double-approval IS defended within one run+phase (`gateEventMismatch` rejects approvals arriving during non-gate phases; `SetFeedbackPreStatus` is a map write = idempotent) — but nothing rejects a duplicate *start*.
+- Freewill lane has request fingerprints (`freewillRequestFingerprint`) and a per-actor admission guard ("Freewill actor admission conflicts with an active intention", seen all 12/10 in the log) — but the guard is per-actor, not per-content: two *different* runs carrying an identical intention are both addable.
+- File-write approvals enforce `IdempotencyKey` (64-hex, patch mutations only) — the one place the pattern exists; it just never spread to work-start.
+
+**Root cause:** work-start predates the durable-event layer (`event.OutboxCommand`/`approval.IdempotencyKey` both exist and dedupe elsewhere); it was never retrofitted with a client-supplied dedupe key, and the runtime applies no content-level guard on its behalf.
+
+**Proposed change (BEST fix):** make work-start an idempotent command end-to-end:
+1. **Client-side key (source of truth):** `workstart.Request` gains `request_id` (client-supplied; Discord = interaction/message ID, API = caller UUID, CLI = random once). Any transport WITHOUT a key is rejected (fail-closed) rather than auto-synthesized — silent synthesis is what recreates duplicates today.
+2. **Server-side acceptance ledger:** the wake handler maintains a small SQLite/file ledger keyed by `request_id` (same pattern as `command_outcomes UNIQUE(delivery_key, sequence)`): first accept → creates the run and stores `request_id → run_id`; repeat accept → returns the EXISTING `run_id` and posts "already accepted as `gl-…`" to the requester, no second run.
+3. **Content guard (belt+braces, optional but recommended):** before minting a run, fingerprint `(project_id, normalized_prompt)`; if an ACTIVE (`paused/running`) run with the same fingerprint exists, refuse with "identical run already active (`gl-…`)" unless `force=true`.
+
+**Acceptance test:** submit the same directive twice (same `request_id`) ⇒ exactly one `gl-` run, second response names the existing run; two different `request_id`s with identical `(project, prompt)` while the first is active ⇒ second refused (or `force` required); regression: distinct prompts with distinct keys still run independently.
+
+— end P-9 —
+
+## Cross-cutting fix strategy
+
+| Order | Change | Why first |
+|---|---|---|
+| 1 | P-1a/P-1c + P-7a (honest statuses, deliverable existence) | kills the most dangerous failure: lying reports; small surface (report_artifact + state) |
+| 2 | P-2b (post-run remote diff → `completed_with_deficiencies`) | makes "committed but unpushed/unPR'd" visible mechanically; one function |
+| 3 | P-4a/P-4c + P-5a (declared validation, required reads) | makes "I ran it" real; reuses existing validation-profile plumbing (`validation_profiles` in prizm.yaml) |
+| 4 | P-3a (baseline verify) | one-time engine addition; prevents the entire class of stale-baseline errors |
+| 5 | P-6a/P-6b/P-6c (card quality) | reviewer experience; after mechanical truth-telling is in |
+| 6 | **P-9 (work-start idempotency)** | Ema-reported duplicate-task bug; request_id + acceptance ledger + content guard; fail-closed on keyless transports |
+
+**Sequencing principle:** every change is fail-closed and mechanical (hashes, file existence, exit codes, git queries) — no new model judgment. Each is independently ship-able behind its own PR with a repro test.
+
+---
+
+## Non-goals / honest scope notes
+
+- These observations cover **governed-run behavior (gated-loop v2)**, not the freewill selector lane, memory pipeline, or Discord adapter (attachment ingestion = separate approved spec, still pending build).
+- The wall-clock-paused-budget issue (60m real-time WithTimeout ticks while awaiting approval; killed run `gl-1796514965` on 12/06) is a **known, separately parked engine bug** — refiled here as **P-8: budget-pause interaction** for completeness: *proposed change: pause-aware budget clock (freeze wall-clock accumulation during feedback/approval waits; resume on wake).*
+- Runs that DID work (should also be recorded): plan bridge produced real 7-task plans on 12/10 (vs. 0-task plans on 12/06); dual-button approvals worked end-to-end (pre+post); wall-clock completed within budget on a 21-minute run; canonical aliasing of `rhemma`→`ema` held.
+
+— Lumi, 2026-12-10
