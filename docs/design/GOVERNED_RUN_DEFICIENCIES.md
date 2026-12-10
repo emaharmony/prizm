@@ -3,6 +3,10 @@
 **Date:** 2026-12-10 · **Author:** Lumi (lead, self-audit) · **Scope:** Prizm's governed-run (gated-loop v2) agentic deficiencies observed across all runs to date (2026-12-06 → 2026-12-10).
 **Method:** every claim below is tied to run IDs, file SHAs, log lines, or independent harness output. No vibes. Where a fix already exists in code, the registry marks it so this doc ages cleanly.
 
+## Standing rule (charter, Ema-requested 2026-12-10)
+
+**When there is a gap, it has to be documented here with the proposed BEST fix — as a natural rule, every time.** Every discovered gap/deficiency (governed runs, agent behavior, tooling, workflow) MUST be appended to this registry with: (a) observed evidence — run ID / SHA / log line, no vibes; (b) root cause; (c) the single recommended BEST fix with rationale (not an options menu); (d) an acceptance test. A gap left undocumented is a failed review. Registry entries are docs-only and are filed via PR without waiting for approval; fixes themselves follow normal review gates.
+
 **Companion raw evidence:** run states `runs/gated-loop/workflow-gl-*.json`, REPORTs `runs/gated-loop/gl-*/REPORT.md`, serve logs `/tmp/prizm.log` (rotated → `~/Library/Logs/prizm-archive/`), wire log `ollama-wire.log`. BlipBop-side deliverables audited on `feat/m2b-recommendation-reference` @ `f927511`.
 
 ---
