@@ -64,6 +64,9 @@ type WorkflowState struct {
 	Verification          *VerificationRecord          `json:"verification,omitempty"`
 	Rollback              *RollbackRecord              `json:"rollback,omitempty"`
 	SystemMessages        map[string][]string          `json:"system_messages,omitempty"` // messages to inject per phase
+	// PromptFingerprint records the normalized prompt SHA (P-9 idempotency) so
+	// LoadActiveRuns can match identical active work without trusting file names.
+	PromptFingerprint string                       `json:"prompt_fingerprint,omitempty"`
 	AgentRegistry         map[string]*AgentInfo        `json:"agent_registry,omitempty"`
 	TotalPromptTokens     int                          `json:"total_prompt_tokens,omitempty"`
 	TotalCompletionTokens int                          `json:"total_completion_tokens,omitempty"`

@@ -1589,6 +1589,12 @@ func (s *Server) handleWorkflowStart(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "prompt is required", http.StatusBadRequest)
 		return
 	}
+	// P-9 idempotency: API callers must supply request_id to start work; the
+	// serve side rejects keyless starts fail-closed.
+	if strings.TrimSpace(req.RequestID) == "" {
+		writeJSONError(w, "request_id is required for workflow start (P-9 idempotency)", http.StatusBadRequest)
+		return
+	}
 	cfg := (*orchestrator.Config)(nil)
 	if s.orch != nil {
 		cfg = s.orch.Config
