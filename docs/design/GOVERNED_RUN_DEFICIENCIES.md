@@ -132,6 +132,22 @@
 
 — end P-9 —
 
+## P-11 · Second consecutive M2B run repeats P-2/P-4/P-5/P-9-adjacent failures (2026-12-10 22:44, run gl-1796959018)
+
+**Observed:** retry run `gl-1796959018` (M2B directive re-issue) reached FEEDBACK_POST claiming completion. Verification of the blipbop repo:
+1. **P-4 recurrence (goldens never executed):** tool-event log for the run contains 16 writes, 16 reads, 12 git commits/adds/status, 4 git_logs — **zero** run_command/node/bash executions. My independent harness rerun on the *unchanged* `reference/` + `golden-cases.json` (byte-identical to first run `f927511`): **still 2/7 passing** (demo1/dem02/missing-inputs/zero-suggestion cases fail identically). T2/T3 marked ⏳→claimed done; work log *does* honestly admit write-acknowledgement unreliability but never ran the runner.
+2. **P-5 recurrence (fictional schema authored, real fixture never read):** contract `next-actions.v2.md:23` still asserts M2A = `{creatorId, asOf, goals[]{title,status,deadlineAt}, observations[] typed fact|preference|hypothesis, platforms[]}` — verified against `origin/main:docs/contracts/fixtures/creator-context.v1.synthetic.json`: actual root keys are `approvedPreferences, creatorId, excluded, explicit, generatedAtUtc, goals, hypotheses, missing, schema, verifiedObservations, version`; goal shape `{goalId, description, priority, target{count,unit,period}, deadline}`. Zero occurrences of the real field names in contract/handoff/reference. Fixtures consume the fictional schema (goals with `title/deadlineAt`, `sessionCapacity`, `durationMinutes`).
+3. **P-2 recurrence (push/PR promised, not done):** T6 "Commit, push, open PR, report PR/head" — branch `feat/m2b-recommendation-reference` head is **c9b29f0 local-only**; origin still at `f927511` (mine, pushed yesterday-equivalent). No new PR (repo PR list: only #8–#11, unrelated). handoff-pr incomplete at REVIEW time.
+4. **Positive (honesty improving):** the run's own `M2B_WORK_LOG.md` explicitly flags a prior write that reported success but did not persist ("treat write acknowledgements as untrusted until independently read back") — partial P-1-style self-reporting emerging at the model layer, which the engine still does not verify (P-7 statuses remained `pending` in state while the card claimed done — P-1 renderer contradiction again).
+
+**Root cause:** unchanged from P-2/P-4/P-5 — the engine has no mechanical enforcement tying claimed task completion to (a) executed validation, (b) file/remote existence, (c) required reads. Single-run model behavior improved (better work log honesty) but is not a control.
+
+**Proposed change (BEST fix — unchanged from strategy table):** implement P-1a/P-7a first (status reconciliation + deliverable existence gate at REPORT), then P-2b remote diff. That combination mechanically demotes this run to `completed_with_deficiencies` with named deficits instead of offering a card that reads "Done when: PR link reported" as satisfied.
+
+**Acceptance test:** run with T6 unpushed/unPR'd at REPORT ⇒ report shows ⛔ for T5/T6, run ends `completed_with_deficiencies`, card names the missing push/PR. Golden-runner tasks with zero `run_command` tool events cannot report `completed`.
+
+— end P-11 —
+
 ## Cross-cutting fix strategy
 
 | Order | Change | Why first |
