@@ -41,6 +41,13 @@ type BotAdapter struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	buttonHandlers []ButtonHandler
+
+	// attachments holds the resolved inbound-attachment download config.
+	// Zero value = disabled (fail-closed: metadata only, nothing on disk).
+	attachments AttachmentConfig
+	// attachmentSink (optional) is notified per successfully saved file so
+	// the host can emit lifecycle events.
+	attachmentSink AttachmentSink
 }
 
 // MessageHandler processes an incoming Discord message.
@@ -57,6 +64,14 @@ type InboundMessage struct {
 	IsDM      bool   // True if this is a direct message
 	IsBot     bool   // True if this message is from another bot
 	MessageID string // Discord message ID (for replies)
+
+	// Attachments carries inbound file metadata. Download to the inbox only
+	// happens when attachment ingestion is enabled in config (fail-closed).
+	Attachments []InboundAttachment
+
+	// SavedAttachments is populated by the adapter when download-on-receive
+	// succeeded for at least one attachment (see SetAttachmentConfig).
+	SavedAttachments []AttachmentSaved
 }
 
 // OutboundMessage represents a message going from Prizm to Discord.
@@ -140,7 +155,42 @@ func (b *BotAdapter) Stop() error {
 func (b *BotAdapter) OnMessage(handler MessageHandler) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.handlers = append(b.handlers, handler)
+	handlers := append(b.handlers, handler)
+	b.handlers = handlers
+}
+
+// SetAttachmentSink registers the callback invoked (on the message goroutine)
+// for each successfully saved attachment. Call before Start.
+func (b *BotAdapter) SetAttachmentSink(sink AttachmentSink) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.attachmentSink = sink
+}
+
+// notifyAttachmentsSaved fans a saved batch out to the registered sink.
+// The sink reference is snapshotted once; a nil sink is a no-op.
+func (b *BotAdapter) notifyAttachmentsSaved(saved []AttachmentSaved) {
+	b.mu.RLock()
+	sink := b.attachmentSink
+	b.mu.RUnlock()
+	if sink == nil {
+		return
+	}
+	for _, s := range saved {
+		sink(s)
+	}
+}
+
+// SetAttachmentConfig enables bounded download-on-receive for message
+// attachments. Must be called before Start. Zero value / never called =
+// disabled (metadata only, nothing written to disk).
+func (b *BotAdapter) SetAttachmentConfig(cfg AttachmentConfig) {
+	if cfg.MaxBytes == 0 {
+		cfg.MaxBytes = DefaultAttachmentMaxBytes
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.attachments = cfg
 }
 
 // OnButton registers a handler for interactive button clicks.
@@ -300,9 +350,22 @@ func (b *BotAdapter) onMessageCreate(s *discordgo.Session, m *discordgo.MessageC
 		return
 	}
 
-	// Ignore empty messages
+	// Collect attachment metadata (attachments are honored even when the
+	// message has no text; download itself is config-gated, fail-closed).
+	var atts []InboundAttachment
+	for _, a := range m.Attachments {
+		atts = append(atts, InboundAttachment{
+			ID:          a.ID,
+			URL:         a.URL,
+			Filename:    a.Filename,
+			ContentType: a.ContentType,
+			Size:        int64(a.Size),
+		})
+	}
+
+	// Ignore empty messages with no attachments
 	content := strings.TrimSpace(m.Content)
-	if content == "" {
+	if content == "" && len(atts) == 0 {
 		return
 	}
 
@@ -315,6 +378,21 @@ func (b *BotAdapter) onMessageCreate(s *discordgo.Session, m *discordgo.MessageC
 		IsDM:      m.GuildID == "",
 		IsBot:     m.Author.Bot,
 		MessageID: m.ID,
+		Attachments: atts,
+	}
+
+	// Download eligible attachments before dispatch so consumers always see
+	// final saved paths. No-op when ingestion is disabled (fail-closed).
+	var savedAttachments []AttachmentSaved
+	b.mu.RLock()
+	attCfg := b.attachments
+	b.mu.RUnlock()
+	if len(atts) > 0 {
+		savedAttachments = b.downloadAttachments(inbound, atts, attCfg)
+		if len(savedAttachments) > 0 {
+			b.notifyAttachmentsSaved(savedAttachments)
+			inbound.SavedAttachments = savedAttachments
+		}
 	}
 
 	// Notify all registered handlers

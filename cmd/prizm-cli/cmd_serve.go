@@ -966,6 +966,7 @@ func executeServe(args []string) {
 		switch ch.Type {
 		case "discord":
 			bot := discordbot.NewBotAdapter(ch.Token)
+			applyDiscordAttachmentConfig(bot, ch, cfg, natsConn)
 
 			// V79: Set tool executor emitter with Discord bot reference for approval cards
 			if toolExec != nil {
@@ -1740,6 +1741,18 @@ func (cc *conversationContext) getChannelID() string {
 // Discord-specific command handling (workflow feedback, plan approval, prizm commands)
 // is handled here before entering the general pipeline.
 func (cc *conversationContext) handleDiscordMessage(msg *discordbot.InboundMessage) {
+	// Attachment-only messages (no text) summarize what landed so the
+	// pipeline still sees one message for the file drop.
+	body := msg.Content
+	if strings.TrimSpace(body) == "" && len(msg.SavedAttachments) > 0 {
+		parts := make([]string, 0, len(msg.SavedAttachments))
+		for _, sa := range msg.SavedAttachments {
+			parts = append(parts, fmt.Sprintf("%s (saved to %s, %d bytes, %s)", sa.Filename, sa.SavedPath, sa.Size, sa.ContentType))
+		}
+		body = "📎 Attachment received: " + strings.Join(parts, "; ")
+		msg.Content = body
+	}
+
 	// Discord-specific command handling
 	if cc.handleWorkflowFeedbackCommand(msg) {
 		return
