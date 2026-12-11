@@ -1167,6 +1167,32 @@ type ChannelConfig struct {
 
 	// Channels is a list of channel/room IDs to listen on.
 	Channels []string `yaml:"channels"`
+
+	// Attachments configures inbound file ingestion for this channel.
+	// Only honored for discord today. Disabled by default (fail-closed).
+	Attachments AttachmentConfig `yaml:"attachments"`
+}
+
+// AttachmentConfig controls bounded auto-download of inbound message
+// attachments. Defaults are fail-closed: disabled, so no file is ever
+// written to disk until explicitly enabled in config.
+type AttachmentConfig struct {
+	// Enabled turns on download-on-receive. When false, attachments are
+	// still surfaced as metadata but never written to disk.
+	Enabled bool `yaml:"enabled"`
+
+	// MaxBytes is the hard per-file size cap. Zero defaults to 8 MiB.
+	MaxBytes int64 `yaml:"max_bytes"`
+
+	// InboxDir is the directory files are saved under (a per-channel
+	// subdirectory is created inside it). Empty defaults to
+	// "<data-dir>/inbox/<channelID>/".
+	InboxDir string `yaml:"inbox_dir"`
+
+	// ContentTypes extends the default safe allowlist
+	// (text/markdown, text/plain, application/json, image/*).
+	// It can never remove defaults; executables and archives stay denied.
+	ContentTypes []string `yaml:"content_types"`
 }
 
 // UserConfig maps channel-specific user IDs to one durable Prizm owner ID.
