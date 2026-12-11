@@ -352,6 +352,14 @@ func (wh *WakeHandler) handleWorkflowStart(req workstart.Request) {
 		log.Printf("[WAKE] workflow.start ignored: tool executor not configured")
 		return
 	}
+	// P-9 fail-closed: every accepted start must carry a client request ID.
+	// Silent server-side synthesis would recreate the duplicate-run bug.
+	reqID := strings.TrimSpace(req.RequestID)
+	if reqID == "" {
+		log.Printf("[WAKE] workflow.start rejected: missing request_id (source=%s)", req.Source)
+		wh.postWorkflowStartFailure(req.Channel, "Workflow start rejected: missing request_id (P-9 idempotency: every start must carry a caller-supplied ID).")
+		return
+	}
 
 	resolved, err := workstart.Resolve(wh.cfg, req)
 	if err != nil {
@@ -407,20 +415,113 @@ func (wh *WakeHandler) handleWorkflowStart(req workstart.Request) {
 	ctx, cancel := stdcontext.WithTimeout(stdcontext.Background(), 60*time.Minute)
 	defer cancel()
 
-	log.Printf("[WAKE] workflow.start: project=%s repo=%s prompt=%q", resolved.ProjectID, resolved.RepoPath, truncate(req.Prompt, 80))
-	content, pt, ct := wh.RunGatedLoop(ctx, project, req.Prompt, model, agentCfg, wh.newAutoExec(), channel)
+log.Printf("[WAKE] workflow.start: project=%s repo=%s prompt=%q", resolved.ProjectID, resolved.RepoPath, truncate(req.Prompt, 80))
+	// P-9 idempotency gate: one accepted request = one run. Same request_id replay
+	// surfaces the recorded run; identical (project, prompt) active run refuses
+	// unless the caller forced it. Ledger errors fail closed.
+	report, proceed := wh.startGuardedRun(ctx, req, reqID, resolved, project, model, agentCfg, wh.newAutoExec(), channel)
+	if !proceed {
+		return // refused/duplicate; notice already posted by the guard
+	}
 
 	if wh.bot != nil && channel != "" {
 		wh.bot.Send(&discordbot.OutboundMessage{
 			ChannelID: channel,
-			Content:   fmt.Sprintf("🔁 **Gated Loop**\n\n%s", wh.appendReviewPing(cleanForDiscord(content))),
+			Content:   fmt.Sprintf("🔁 **Gated Loop**\n\n%s", wh.appendReviewPing(cleanForDiscord(report))),
 		})
 	}
 	pid := "default"
 	if project != nil && project.ID != "" {
 		pid = project.ID
 	}
-	wh.writeRunSummary("gated_loop:"+pid, agentCfg.ID, content, pt, ct)
+	wh.writeRunSummary("gated_loop:"+pid, agentCfg.ID, report, 0, 0)
+}
+
+// ledgerPriorRun reports whether reqID was already accepted and returns the
+// recorded run ID. It never mutates the ledger.
+func whLedgerPriorRun(ledger *workstart.AcceptanceLedger, reqID string) (string, bool) {
+	return ledger.PriorRun(reqID)
+}
+
+// startGuardedRun applies the P-9 start guard, runs the gated loop when the
+// guard passes, and records acceptance. Returns (report, true) when a run
+// proceeded; ("", false) when refused (replay, duplicate content, or ledger
+// failure) — a caller-facing notice has been posted in every refusal path.
+func (wh *WakeHandler) startGuardedRun(ctx stdcontext.Context, req workstart.Request, reqID string, resolved *workstart.Resolution, project *orchestrator.ProjectConfig, model string, agentCfg *orchestrator.AgentConfig, exec *tool.Executor, channel string) (string, bool) {
+	stateDir := "runs/gated-loop"
+	if wfCfg := wh.loadWorkflowConfig(project); wfCfg != nil && wfCfg.Global.StatePersistenceDir != "" {
+		stateDir = wfCfg.Global.StatePersistenceDir
+	}
+	ledger, err := workstart.NewAcceptanceLedger(stateDir)
+	if err != nil {
+		log.Printf("[WAKE] workflow.start refused: ledger unavailable: %v", err)
+		wh.postWorkflowStartFailure(req.Channel, fmt.Sprintf("Workflow start refused: idempotency ledger unavailable (%v). Not starting to avoid duplicate runs (P-9).", err))
+		return "", false
+	}
+	if strings.TrimSpace(reqID) == "" {
+		// Defensive re-check: fail-closed at both boundaries — handleWorkflowStart
+		// rejects keyless starts too, but startGuardedRun is directly callable.
+		wh.postWorkflowStartFailure(req.Channel, "Workflow start rejected: missing request_id (P-9 idempotency: every start must carry a caller-supplied ID).")
+		return "", false
+	}
+	fingerprint := workstart.PromptFingerprint(req.Prompt)
+	runID := ledger.ClaimRunID(fmt.Sprintf("gl-%d", time.Now().Unix()))
+
+	// Replay check (P-9a): the same request_id must bind to exactly one run.
+	if prior, exists := whLedgerPriorRun(ledger, reqID); exists {
+		log.Printf("[WAKE] workflow.start replay: request %s already accepted as %s", reqID, prior)
+		wh.postWorkflowStartFailure(req.Channel, fmt.Sprintf("Idempotent replay: request `%s` was already accepted as run `%s`. Not starting a duplicate (P-9).", reqID, prior))
+		return "", false
+	}
+
+	// Content guard (P-9c): identical (project, prompt) while active refuses
+	// unless the caller forced it. Pre-P-9 runs carry no fingerprint and are
+	// skipped by the guard (they predate dedupability).
+	if !req.Force {
+		if dup, dupHit := wh.p9ContentGuard(stateDir, resolved.ProjectID, fingerprint, req.Channel); dupHit {
+			log.Printf("[WAKE] workflow.start refused: %s", dup.Reason)
+			wh.postWorkflowStartFailure(req.Channel, "Workflow start refused: "+dup.Reason)
+			return "", false
+		}
+	}
+
+	report, pt, ct := wh.RunGatedLoopWithRequest(ctx, project, req.Prompt, model, agentCfg, exec, channel, runID, fingerprint)
+	if _, _, rerr := ledger.CheckAndRecord(reqID, resolved.ProjectID, fingerprint, req.RequestedBy, runID); rerr != nil {
+		log.Printf("[WAKE] ledger record failed (request %s run %s): %v — future replays of this request will not dedupe", reqID, runID, rerr)
+	}
+	return report, func() bool { _ = pt; _ = ct; return true }()
+}
+
+// p9ContentGuard scans stateDir for active gated-loop runs carrying the same
+// (project, fingerprint). Returns (decision, true) when a duplicate exists.
+func (wh *WakeHandler) p9ContentGuard(stateDir, projectID, fingerprint, channel string) (workstart.DuplicateDecision, bool) {
+	active := workstart.LoadActiveRuns(stateDir, func(rid string) (string, bool) {
+		raw, err := os.ReadFile(filepath.Join(stateDir, "workflow-"+rid+".json"))
+		if err != nil {
+			return "", false
+		}
+		var probe struct {
+			PromptFingerprint string `json:"prompt_fingerprint"`
+		}
+		if json.Unmarshal(raw, &probe) != nil || probe.PromptFingerprint == "" {
+			return "", false
+		}
+		return probe.PromptFingerprint, true
+	})
+	dup, derr := workstart.CheckActiveFingerprint(projectID, fingerprint, active)
+	if derr != nil || !dup.Duplicate {
+		return workstart.DuplicateDecision{}, false
+	}
+	return dup, true
+}
+
+// RunGatedLoopWithRequest is RunGatedLoop with the caller's chosen run ID and
+// prompt fingerprint (P-9): the guard must know the run ID BEFORE the loop
+// starts so acceptance can bind request_id → run_id even if the process dies
+// mid-run, and the workflow state must carry the fingerprint so future
+// content guards can match it.
+func (wh *WakeHandler) RunGatedLoopWithRequest(ctx stdcontext.Context, project *orchestrator.ProjectConfig, taskPrompt, model string, agentCfg *orchestrator.AgentConfig, exec *tool.Executor, channel, runID, fingerprint string) (string, int, int) {
+	return wh.runGatedLoopRunID(ctx, project, taskPrompt, model, agentCfg, exec, channel, runID, fingerprint)
 }
 
 func (wh *WakeHandler) postWorkflowStartFailure(channelID, content string) {
@@ -2809,6 +2910,15 @@ func (wh *WakeHandler) runNaturalGatesWorkflow(ctx stdcontext.Context, systemPro
 // single implementation shared by the scheduled wake action and the interactive
 // trigger (CLI/API), driving the real v2.Engine via Engine.Drive.
 func (wh *WakeHandler) RunGatedLoop(ctx stdcontext.Context, project *orchestrator.ProjectConfig, taskPrompt, model string, agentCfg *orchestrator.AgentConfig, exec *tool.Executor, channel string) (string, int, int) {
+	return wh.runGatedLoopRunID(ctx, project, taskPrompt, model, agentCfg, exec, channel, "", "")
+}
+
+// runGatedLoopRunID is RunGatedLoop with a caller-chosen run ID and prompt
+// fingerprint (P-9). Empty runID falls back to the legacy gl-<unix> mint
+// (scheduled wake path, which is not request-driven and does not need the
+// acceptance ledger); empty fingerprint leaves the state field empty and the
+// content guard simply skips pre-P-9 runs.
+func (wh *WakeHandler) runGatedLoopRunID(ctx stdcontext.Context, project *orchestrator.ProjectConfig, taskPrompt, model string, agentCfg *orchestrator.AgentConfig, exec *tool.Executor, channel, runID, fingerprint string) (string, int, int) {
 	config := wh.loadWorkflowConfig(project)
 
 	repoPath := "."
@@ -2831,7 +2941,9 @@ func (wh *WakeHandler) RunGatedLoop(ctx stdcontext.Context, project *orchestrato
 	if stateDir == "" {
 		stateDir = "runs/gated-loop"
 	}
-	runID := fmt.Sprintf("gl-%d", time.Now().Unix())
+	if runID == "" {
+		runID = fmt.Sprintf("gl-%d", time.Now().Unix())
+	}
 
 	// V56: per-run worktree isolation. The run gets its own directory under
 	// <repo>/.prizm/worktrees/<runID> on a fresh prizm/<runID> branch, so
@@ -2898,6 +3010,9 @@ func (wh *WakeHandler) RunGatedLoop(ctx stdcontext.Context, project *orchestrato
 	engine.GetState().Channel = channel
 	requirePush := repoHasRemote(repoPath)
 	engine.GetState().RequirePush = requirePush
+	if fingerprint != "" {
+		engine.GetState().PromptFingerprint = fingerprint
+	}
 
 	// Objective verification: bind phases that declare a verification profile to
 	// the V5 validation executor (allowlisted commands only — the model never

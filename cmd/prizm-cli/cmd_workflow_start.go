@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/emaharmony/prizm/internal/orchestrator"
@@ -30,6 +31,8 @@ func executeWorkflowStart(args []string) {
 	bootstrap := cmd.Bool("bootstrap", false, "Create the repo directory and run git init when the confirmed path is new")
 	channel := cmd.String("channel", "", "Channel ID to post results to (defaults to the project channel)")
 	natsURL := cmd.String("nats", "", "NATS URL (defaults to prizm.nats_url or nats://127.0.0.1:4222)")
+	requestID := cmd.String("request-id", "", "Caller-supplied idempotency key for this start (P-9: one request id = one run; repeats return the existing run)")
+	force := cmd.Bool("force", false, "Bypass the identical-active-run content guard (request-id replay is never bypassable)")
 	cmd.Parse(args)
 
 	if *prompt == "" {
@@ -52,6 +55,13 @@ func executeWorkflowStart(args []string) {
 		Channel:   *channel,
 		Source:    "cli",
 		Bootstrap: *bootstrap,
+		RequestID: *requestID,
+		Force:     *force,
+	}
+	if strings.TrimSpace(req.RequestID) == "" {
+		// P-9 fail-closed at the boundary: the CLI refuses to mint a key silently.
+		fmt.Fprintln(os.Stderr, "Error: --request-id is required (P-9 idempotency). Use a unique once-only value, e.g. uuidgen.")
+		os.Exit(1)
 	}
 	resolved, err := workstart.Resolve(cfg, req)
 	if err != nil {

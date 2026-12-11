@@ -21,6 +21,16 @@ type Request struct {
 	RequestedBy     string `json:"requested_by,omitempty"`
 	Bootstrap       bool   `json:"bootstrap,omitempty"`
 	RequireLocation bool   `json:"require_location,omitempty"`
+	// RequestID (P-9 idempotency, client-supplied) makes one accepted request
+	// bind to exactly one gated run. Discord sends the message/interaction ID,
+	// the API its caller-supplied ID, the CLI one generated per invocation.
+	// Empty RequestID is REJECTED by the serve-side start path (fail-closed):
+	// silently synthesizing one at the server would recreate the duplicate-run
+	// bug this field exists to prevent.
+	RequestID string `json:"request_id,omitempty"`
+	// Force bypasses the P-9 content guard (NOT the request_id replay check,
+	// which is never bypassable — one request id binds to exactly one run).
+	Force bool `json:"force,omitempty"`
 }
 
 // Resolution describes the result of resolving a work-start request.

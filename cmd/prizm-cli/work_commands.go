@@ -46,6 +46,10 @@ func (cc *conversationContext) handleWorkStartCommand(msg *discordbot.InboundMes
 	req.Channel = msg.ChannelID
 	req.Source = "discord"
 	req.RequestedBy = msg.UserID
+	// P-9: bind this start to the invoking message ID so re-sending the same
+	// command can't mint a second identical run. Discord message IDs are unique
+	// per message; an edited resend is a new message and legitimately new work.
+	req.RequestID = "discord:" + msg.ChannelID + ":" + msg.MessageID
 	if req.Project == "" && req.RepoPath == "" {
 		req.RequireLocation = true
 	}
@@ -152,6 +156,8 @@ func (cc *conversationContext) maybeStartDetectedWork(msg ChannelMessage, saniti
 		Source:          "discord_auto",
 		RequestedBy:     msg.UserID,
 		RequireLocation: true,
+		// P-9: auto-detected starts bind to the triggering message too.
+		RequestID: "discord_auto:" + msg.ChannelID + ":" + msg.MessageID,
 	}
 	cc.resolveAndStartWork(msg.ChannelID, req)
 	return true
