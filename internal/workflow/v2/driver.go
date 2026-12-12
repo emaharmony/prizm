@@ -170,6 +170,11 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 	// EXECUTION enforcement state.
 	var hasWritten, hasCommitted, hasPushed bool
 	readsInPhase := 0
+	// M1.3 (governed delivery): hollow-plan defense. PLAN may not deliver a
+	// human to approval while producing zero usable tasks. Bounded retries,
+	// then a loud failure — never a gate on nothing (P-12).
+	planIntegrityRetries := 0
+	const maxPlanIntegrityRetries = 2
 	// repeats counts identical tool calls within the current phase to detect a
 	// stuck loop (the model retrying the same action with no progress).
 	repeats := map[string]int{}
@@ -535,6 +540,34 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 					continue
 				}
 				if e.gatePasses(phaseName) {
+					// M1.3: PLAN gate passed but the plan must actually exist.
+					if phaseName == "PLAN" {
+						if pi := ValidatePlanIntegrity(e.state); !pi.OK {
+							planIntegrityRetries++
+							if planIntegrityRetries > maxPlanIntegrityRetries {
+								e.state.Status = StatusFailed
+								e.state.PauseReason = ""
+								e.emitEvent("workflow.failed", map[string]any{
+									"workflow": e.config.Name, "run_id": e.state.RunID,
+									"phase": "PLAN", "reason": "hollow_plan: " + pi.Reason,
+								})
+								log.Printf("[M1] run %s: PLAN integrity failed %d times — failing run instead of gating a human on nothing", e.state.RunID, planIntegrityRetries-1)
+								if opts.StateDir != "" {
+									_ = SaveWorkflowState(e.state, opts.StateDir)
+									_ = SaveCurrentWorkflowState(e.state, opts.StateDir)
+								}
+								return e.state, fmt.Errorf("PLAN produced no usable plan after %d retries (%s)", planIntegrityRetries-1, pi.Reason)
+							}
+							log.Printf("[M1] run %s: hollow plan rejected (%s); retry %d/%d", e.state.RunID, pi.Reason, planIntegrityRetries, maxPlanIntegrityRetries)
+							e.emitEvent("plan.integrity_rejected", map[string]any{
+								"phase": "PLAN", "attempt": planIntegrityRetries, "reason": pi.Reason,
+							})
+							e.injectGateReason(phaseName, &messages)
+							messages = append(messages, Message{Role: "system", Content: fmt.Sprintf("PLAN REJECTED (%s): your plan is %s. Create a plan with plan_create steps[] or TASK: lines — at least one task with a real description — then include PLAN_COMPLETE. Do not emit PLAN_COMPLETE with an empty plan.", "hollow plan", pi.Reason)})
+							iter-- // retry, don't burn budget
+							continue
+						}
+					}
 					completed = true
 				} else {
 					e.injectGateReason(phaseName, &messages)
@@ -600,6 +633,25 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 				e.emitEvent("phase.fallback", map[string]any{"phase": phaseName, "reason": "blocking_verification_failed"})
 				e.state.SetPhaseStatus(phaseName, PhaseStatusFallback)
 				log.Printf("[V2] %s: post-loop gate auto-pass vetoed by failing blocking verification (profile=%s), phase set to fallback", phaseName, v.Profile)
+			} else if phaseName == "PLAN" {
+				// M1.3: the post-loop gate-auto-pass is the exact seam gl-1797030863
+				// leaked through (empty plan → plan_completeness 0 → fallback
+				// proceed_with_partial_plan → human approved nothing). A hollow plan
+				// here fails the run loudly instead.
+				if pi := ValidatePlanIntegrity(e.state); !pi.OK {
+					e.state.Status = StatusFailed
+					e.emitEvent("workflow.failed", map[string]any{
+						"workflow": e.config.Name, "run_id": e.state.RunID,
+						"phase": "PLAN", "reason": "hollow_plan: " + pi.Reason,
+					})
+					log.Printf("[M1] run %s: post-loop PLAN integrity failed — failing run (%s)", e.state.RunID, pi.Reason)
+					if opts.StateDir != "" {
+						_ = SaveWorkflowState(e.state, opts.StateDir)
+						_ = SaveCurrentWorkflowState(e.state, opts.StateDir)
+					}
+					return e.state, fmt.Errorf("PLAN produced no usable plan (%s)", pi.Reason)
+				}
+				completed = true
 			} else if e.gatePasses(phaseName) {
 				completed = true
 			} else {
@@ -624,6 +676,13 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 					return e.state, fmt.Errorf("blocking phase %s did not pass its gate", phaseName)
 				}
 			}
+		}
+
+		// M1.1/M1.2 (governed delivery): reconcile claimed task statuses against
+		// on-disk deliverables when EXECUTION exits. Non-final sweep: demotes
+		// ✅ claims whose artifacts are missing (loop-backs re-verify fresh).
+		if phaseName == "EXECUTION" {
+			e.state.ReconcilePlanTasks(opts.RepoPath, false)
 		}
 
 		if err := phase.Exit(ctx, e.state); err != nil {
@@ -694,6 +753,20 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 			return e.state, fmt.Errorf("workflow ended without executing any phase (hollow run)")
 		}
 		e.state.Status = StatusCompleted
+	}
+	// M1 (governed delivery): FINAL reconciliation — a run's last word about
+	// its tasks must be the engine's, not the model's. Pending/in_progress
+	// tasks are demoted (the run is over; never-started is not done), ✅
+	// claims are re-verified as facts, and the result lands on state.
+	if e.state.Plan != nil && len(e.state.Plan.Tasks) > 0 {
+		rec := e.state.ReconcilePlanTasks(opts.RepoPath, true)
+		if rec.Deficient && e.state.Status == StatusCompleted {
+			e.state.Status = StatusCompletedWithDeficiencies
+			e.emitEvent("workflow.completed_with_deficiencies", map[string]any{
+				"workflow": e.config.Name, "run_id": e.state.RunID,
+				"demoted": rec.Demoted, "unstarted_failed": rec.PendingFailed,
+			})
+		}
 	}
 	e.state.CompletedAt = time.Now().UTC().Format(time.RFC3339)
 	e.emitEvent("workflow.completed", map[string]any{"workflow": e.config.Name, "status": string(e.state.Status)})

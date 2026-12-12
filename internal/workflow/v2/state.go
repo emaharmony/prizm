@@ -24,6 +24,11 @@ const (
 	// token or wall-clock ceiling. Distinct from StatusCompleted so a consumer
 	// polling the terminal status can tell a budget-killed run from a clean one.
 	StatusBudgetExhausted WorkflowStatus = "budget_exhausted"
+	// StatusCompletedWithDeficiencies (M1, governed delivery): the run finished
+	// but engine reconciliation demoted at least one task claim — the deliverable
+	// the model claimed does not exist on disk, or the task never ran. Never
+	// produced by the model; only by claimTaskArtifacts facts.
+	StatusCompletedWithDeficiencies WorkflowStatus = "completed_with_deficiencies"
 )
 
 // PhaseStatus represents the status of a single phase.
@@ -63,6 +68,10 @@ type WorkflowState struct {
 	Report                *ReportState                 `json:"report,omitempty"`
 	Verification          *VerificationRecord          `json:"verification,omitempty"`
 	Rollback              *RollbackRecord              `json:"rollback,omitempty"`
+	// Reconciliation is the engine-owned M1 fact-check of claimed plan task
+	// statuses against on-disk deliverables
+	// (docs/design/GOVERNED_DELIVERY_MILESTONES.md M1.1/M1.2).
+	Reconciliation        *Reconciliation              `json:"reconciliation,omitempty"`
 	SystemMessages        map[string][]string          `json:"system_messages,omitempty"` // messages to inject per phase
 	// PromptFingerprint records the normalized prompt SHA (P-9 idempotency) so
 	// LoadActiveRuns can match identical active work without trusting file names.

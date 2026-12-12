@@ -90,8 +90,12 @@ func TestDriveHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Drive returned error: %v", err)
 	}
-	if state.Status != StatusCompleted {
-		t.Fatalf("expected completed, got %s", state.Status)
+	// M1 (governed delivery): the loopback harness plans T1 but never executes
+	// it, so final reconciliation demotes it — the terminal status is now
+	// completed_with_deficiencies, not a celebratory "completed" on a task
+	// that never ran. That is the milestone working as designed.
+	if state.Status != StatusCompletedWithDeficiencies {
+		t.Fatalf("expected completed_with_deficiencies (planned task never ran), got %s", state.Status)
 	}
 	if ps := state.PhaseStates["REPORT"]; ps == nil || ps.Status != PhaseStatusCompleted {
 		t.Fatalf("REPORT did not complete: %+v", ps)
@@ -133,8 +137,8 @@ func TestDriveIterateOnChangesRequested(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Drive returned error: %v", err)
 	}
-	if state.Status != StatusCompleted {
-		t.Fatalf("expected completed, got %s", state.Status)
+	if state.Status != StatusCompletedWithDeficiencies {
+		t.Fatalf("expected completed_with_deficiencies (planned task never ran), got %s", state.Status)
 	}
 	if planCalls < 2 {
 		t.Fatalf("expected PLAN to run at least twice (iterate), ran %d", planCalls)
