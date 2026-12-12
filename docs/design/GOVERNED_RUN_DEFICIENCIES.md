@@ -160,6 +160,9 @@
 
 — end P-12 —
 
+
+**2026-12-11 update (Ema directive: "system should be in charge of making sure the model delivers"):** the fix strategy above is now organized into enforced milestones with exit criteria — see [GOVERNED_DELIVERY_MILESTONES.md](GOVERNED_DELIVERY_MILESTONES.md). M1 closes P-1/P-7/P-12; M2 closes P-4/P-5; M3 closes P-2; M4 closes P-3; M5 closes P-6/P-8. P-9 shipped (PR #193); P-11 evidence stands as the repeat-failure record.
+
 ## Cross-cutting fix strategy
 
 | Order | Change | Why first |
