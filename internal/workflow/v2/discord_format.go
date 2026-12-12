@@ -84,6 +84,23 @@ func FormatPlanForApproval(state *WorkflowState, approvers []string) string {
 	}
 	sb.WriteString("\n")
 
+	// M1.3 (governed delivery): plan preview — what is being approved. A card
+	// that gates a human must show the plan it gates (P-6a + P-12 companion:
+	// an empty plan is visible as an empty preview block).
+	if state.Plan != nil && len(state.Plan.Tasks) > 0 {
+		sb.WriteString("### Plan Preview\n")
+		for _, t := range state.Plan.Tasks {
+			agent := t.Agent
+			if agent == "" {
+				agent = "(inline)"
+			}
+			sb.WriteString(fmt.Sprintf("- **%s** · %s · %s\n", t.ID, agent, strings.ReplaceAll(truncate(t.Description, 120), "\n", " ")))
+		}
+		sb.WriteString("\n")
+	} else {
+		sb.WriteString("### Plan Preview\n⚠️ Plan produced no tasks — approve nothing until PLAN delivers a real plan.\n\n")
+	}
+
 	// Plan tasks
 	if state.Plan != nil && len(state.Plan.Tasks) > 0 {
 		sb.WriteString("### Task Breakdown\n")
@@ -162,6 +179,16 @@ func FormatReviewPackage(state *WorkflowState, gitDiff string, requiredReviewers
 		}
 		sb.WriteString(fmt.Sprintf("### Verification\n%s `%s` — %s (exit %d, %d attempt(s))\n\n",
 			emoji, v.Profile, status, v.ExitCode, v.Attempts))
+	}
+
+	// M1 (governed delivery): engine-reconciled demotions surface on the review
+	// card — a reviewer must see failed fact-checks before approving the run.
+	if lines := state.Reconciliation.DeficiencySummary(); len(lines) > 0 {
+		sb.WriteString("### ⛔ Engine Reconciliation Deficiencies\n")
+		for _, line := range lines {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
 	}
 
 	// Completed tasks
@@ -291,6 +318,18 @@ func FormatFinalReport(state *WorkflowState) string {
 	sb.WriteString(fmt.Sprintf("**Workflow:** %s\n", state.RunID))
 	sb.WriteString(fmt.Sprintf("**Status:** %s\n", state.Status))
 	sb.WriteString(fmt.Sprintf("**Duration:** %s → %s\n\n", state.StartedAt, state.CompletedAt))
+
+	// M1 (governed delivery): engine-owned deficiencies render as named, hard
+	// evidence lines — the report can no longer hide a demoted task. Rendered
+	// whenever reconciliation demoted anything, regardless of status label.
+	if lines := state.Reconciliation.DeficiencySummary(); len(lines) > 0 {
+		sb.WriteString("### ⛔ Engine Reconciliation Deficiencies\n")
+		sb.WriteString("The engine verified task claims against on-disk deliverables. These claims failed:\n")
+		for _, line := range lines {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
 
 	sb.WriteString(formatTokenBudgetReport(state))
 	// Phase summary
