@@ -199,3 +199,12 @@ Implemented and verified on branch `docs/governed-delivery-milestones` (PR #197)
 - **P-6: partially closed by PR #197** — M5.1 work-type-weighted cards + M5.3 rejection surfacing; residual card polish tracked as future work.
 - **P-8: partially closed by PR #197** — pause-aware budget clock verified pre-existing (budgetClock + late-approval regression test); card-time clock UX remains.
 - **P-12: engine fix implemented in PR #197 (M1.3)** — hollow-plan rejection with bounded retries; PR #196 continues independently.
+
+
+## P-13 — Commit-completeness: M5 commit omitted driver.go while wake_handler.go (same commit) depended on it (2026-12-14)
+
+- **Evidence:** staging merge `232cf03` (PR #197) fails `go build ./cmd/prizm-cli/` with `wake_handler.go:3275: unknown field WorkType in struct literal of type v2.DriveOptions`; verified in an isolated worktree. The missing 4 lines existed only as uncommitted local changes.
+- **Root cause:** M5's commit was assembled from an explicit file list without running a per-commit `go build ./...` gate, so the driver.go half of the WorkType wiring was silently left behind while its consumer was included.
+- **BEST fix (single recommendation):** make the commit gate mechanical — a pre-commit hook (or commit script) that runs `go build ./...` on the staged tree and refuses the commit on failure; plus one lesson: never commit an API-consumer without its provider in the same commit.
+- **Fix PR:** #200 (hotfix wiring onto staging).
+- **Acceptance test:** `go build ./cmd/prizm-cli/` succeeds on staging head after #200 merges; pre-commit gate demonstrably blocks a staged consumer-without-provider commit.
