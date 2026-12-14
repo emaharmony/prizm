@@ -90,6 +90,9 @@ type DriveOptions struct {
 	// Deliverables (M3.2): directive-declared file contracts verified to exist
 	// at run end regardless of task claims. Empty disables the check.
 	Deliverables []string
+	// BaselinePin (M4.1): directive-declared baseline (SHA or ref) reconciled
+	// against origin at run start. Empty compares origin/main vs local HEAD.
+	BaselinePin string
 }
 
 // codeMutationTools are blocked while on a protected branch during EXECUTION.
@@ -139,6 +142,12 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 	e.state.SetRequiredReads(opts.RequiredReads)
 	// M3.2: record the directive's deliverables contract.
 	e.state.SetDeliveryExpectations(opts.Deliverables)
+	// M4.1: engine fetch + merge-base reconciliation BEFORE any model work.
+	if bc := e.state.ReconcileBaseline(ctx, opts.RepoPath, opts.BaselinePin); bc != nil {
+		e.emitEvent("workflow.baseline_reconciled", map[string]any{
+			"fresh": bc.Fresh, "stale_commits": bc.StaleCommits, "note": bc.CheckFailed,
+		})
+	}
 	e.emitEvent("workflow.started", map[string]any{"workflow": e.config.Name})
 
 	messages := []Message{

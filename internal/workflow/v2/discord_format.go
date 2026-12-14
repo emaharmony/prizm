@@ -41,6 +41,19 @@ func FormatPlanForApproval(state *WorkflowState, approvers []string) string {
 	}
 	sb.WriteString(fmt.Sprintf("**Requested:** %s\n\n", time.Now().UTC().Format(time.RFC3339)))
 
+	// M4.2 (governed delivery): baseline fact on the approval card — the pin
+	// vs origin truth is visible BEFORE approval, not discovered in review.
+	if bc := state.Baseline; bc != nil {
+		switch {
+		case bc.CheckFailed != "":
+			sb.WriteString(fmt.Sprintf("⚠️ **Baseline:** check failed — %s\n", bc.CheckFailed))
+		case bc.Fresh:
+			sb.WriteString(fmt.Sprintf("✅ **Baseline:** fresh (base %s)\n", shortSHA(bc.MergeBase)))
+		default:
+			sb.WriteString(fmt.Sprintf("⚠️ **Baseline:** STALE — origin %s is +~%d commit(s) ahead of this run's base\n", shortSHA(bc.OriginHead), bc.StaleCommits))
+		}
+	}
+
 	// Assumptions summary
 	if len(state.Assumptions) > 0 {
 		sb.WriteString("### Key Assumptions\n")
@@ -191,6 +204,14 @@ func FormatReviewPackage(state *WorkflowState, gitDiff string, requiredReviewers
 		sb.WriteString("\n")
 	}
 
+	// M4: baseline freshness — staleness must be visible BEFORE approval.
+	if warns := state.BaselineWarnings(); len(warns) > 0 {
+		sb.WriteString("### ⚠️ Baseline Freshness\n")
+		for _, line := range warns {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
 	// M3: engine-queried delivery truth (push reconciled against remote).
 	if state.Delivery != nil && state.Delivery.Queried {
 		emoji := "✅"
@@ -374,6 +395,10 @@ func FormatFinalReport(state *WorkflowState) string {
 		sb.WriteString("\n")
 	}
 
+	// M4: baseline freshness fact on the final report too.
+	if bc := state.Baseline; bc != nil && bc.Checked && !bc.Fresh {
+		sb.WriteString(fmt.Sprintf("⚠️ **Baseline:** origin moved +%d commit(s) since this run's base\n\n", bc.StaleCommits))
+	}
 	// M3: delivery truth + M2 evidence gaps + unread required files.
 	if state.Delivery != nil && state.Delivery.Queried {
 		emoji := "✅"

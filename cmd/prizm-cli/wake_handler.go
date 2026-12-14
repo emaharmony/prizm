@@ -3167,6 +3167,8 @@ func (wh *WakeHandler) runGatedLoopRunID(ctx stdcontext.Context, project *orches
 	requiredReads := parseRequiredReadsDirective(taskPrompt)
 	// M3.2: directive deliverables contract (engine-verified file existence).
 	deliverables := parseDeliverablesDirective(taskPrompt)
+	// M4.1: directive baseline pin (engine fetch + merge-base at run start).
+	baselinePin := parseBaselineDirective(taskPrompt)
 	// System prompt (project-aware, no hardcoded paths) + tool schemas.
 	// Under worktree isolation the model is pointed at workRoot and told the
 	// run branch already exists.
@@ -3267,6 +3269,7 @@ func (wh *WakeHandler) runGatedLoopRunID(ctx stdcontext.Context, project *orches
 		SkipPushRequirement: !requirePush,
 		RequiredReads:       requiredReads,
 		Deliverables:        deliverables,
+		BaselinePin:         baselinePin,
 		RunBranch:           runBranchForEngine,
 	})
 	if driveErr != nil {
@@ -3339,6 +3342,18 @@ func forwardDurableDelegationOutcomes(ctx stdcontext.Context, outbox *prizmevent
 		}
 	}
 	return nil
+}
+
+// parseBaselineDirective extracts a BASELINE pin line from a task prompt:
+// "BASELINE: <sha-or-ref>" (single line). Empty → engine compares origin/main.
+func parseBaselineDirective(taskPrompt string) string {
+	for _, line := range strings.Split(taskPrompt, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "BASELINE:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "BASELINE:"))
+		}
+	}
+	return ""
 }
 
 // parseDeliverablesDirective extracts DELIVERABLES lines from a task prompt:

@@ -52,3 +52,12 @@ func TestParseDeliverablesDirective(t *testing.T) {
 		t.Fatalf("empty → nil, got %v", got)
 	}
 }
+
+func TestParseBaselineDirective(t *testing.T) {
+	if got := parseBaselineDirective("work\nBASELINE: 9b2c8f5\nmore"); got != "9b2c8f5" {
+		t.Fatalf("BASELINE pin not parsed: %q", got)
+	}
+	if got := parseBaselineDirective("no pin"); got != "" {
+		t.Fatalf("absent → empty, got %q", got)
+	}
+}

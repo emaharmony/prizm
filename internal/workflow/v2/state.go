@@ -84,7 +84,9 @@ type WorkflowState struct {
 	Delivery *RemoteState `json:"delivery,omitempty"`
 	// DeliveryExpectations (M3.2): directive-declared deliverable contract.
 	DeliveryExpectations []DeliveryExpectation `json:"delivery_expectations,omitempty"`
-	SystemMessages       map[string][]string   `json:"system_messages,omitempty"` // messages to inject per phase
+	// Baseline (M4): engine-checked freshness of the run base vs origin.
+	Baseline       *BaselineCheck      `json:"baseline,omitempty"`
+	SystemMessages map[string][]string `json:"system_messages,omitempty"` // messages to inject per phase
 	// PromptFingerprint records the normalized prompt SHA (P-9 idempotency) so
 	// LoadActiveRuns can match identical active work without trusting file names.
 	PromptFingerprint     string                `json:"prompt_fingerprint,omitempty"`
