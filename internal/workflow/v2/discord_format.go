@@ -41,6 +41,29 @@ func FormatPlanForApproval(state *WorkflowState, approvers []string) string {
 	}
 	sb.WriteString(fmt.Sprintf("**Requested:** %s\n\n", time.Now().UTC().Format(time.RFC3339)))
 
+	// M5.3 (governed delivery): wrong feedback commands get visible
+	// corrections on the card — no dead signals.
+	if lines := state.RejectedFeedbackLines(); len(lines) > 0 {
+		sb.WriteString("### ⚠️ Rejected Feedback Commands\n")
+		for _, line := range lines {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+
+	// M4.2 (governed delivery): baseline fact on the approval card — the pin
+	// vs origin truth is visible BEFORE approval, not discovered in review.
+	if bc := state.Baseline; bc != nil {
+		switch {
+		case bc.CheckFailed != "":
+			sb.WriteString(fmt.Sprintf("⚠️ **Baseline:** check failed — %s\n", bc.CheckFailed))
+		case bc.Fresh:
+			sb.WriteString(fmt.Sprintf("✅ **Baseline:** fresh (base %s)\n", shortSHA(bc.MergeBase)))
+		default:
+			sb.WriteString(fmt.Sprintf("⚠️ **Baseline:** STALE — origin %s is +~%d commit(s) ahead of this run's base\n", shortSHA(bc.OriginHead), bc.StaleCommits))
+		}
+	}
+
 	// Assumptions summary
 	if len(state.Assumptions) > 0 {
 		sb.WriteString("### Key Assumptions\n")
@@ -63,17 +86,35 @@ func FormatPlanForApproval(state *WorkflowState, approvers []string) string {
 		sb.WriteString("\n")
 	}
 
-	// Confidence summary
+	// Confidence summary (M5.1: work-type weighted — code-only domains are
+	// excluded from the overall score for docs/planning runs and labeled).
 	sb.WriteString("### Confidence Matrix\n")
-	minConf := state.GetMinConfidence()
+	applicable := map[string]bool{}
+	stdDomains := defaultConfidenceDomains()
+	if state.WorkTypeLabel() != "code" {
+		for _, d := range state.ApplicableConfidenceDomains(stdDomains) {
+			applicable[d] = true
+		}
+	}
+	// nil → falls back to configured defaults; assemble from state's known
+	// domains when no configured list exists (cards show what the engine has).
+	domainList := make([]string, 0, len(state.ConfidenceMatrix))
+	for d := range state.ConfidenceMatrix {
+		domainList = append(domainList, d)
+	}
+	_ = domainList
+	minConf := state.GetMinConfidenceFor(defaultConfidenceDomains())
 	confEmoji := "🟢"
 	if minConf < 0.5 {
 		confEmoji = "🔴"
 	} else if minConf < 0.7 {
 		confEmoji = "🟡"
 	}
-	sb.WriteString(fmt.Sprintf("Overall: %s %.0f%%\n", confEmoji, minConf*100))
+	sb.WriteString(fmt.Sprintf("Overall (%s work): %s %.0f%%\n", state.WorkTypeLabel(), confEmoji, minConf*100))
 	for domain, cd := range state.ConfidenceMatrix {
+		if len(applicable) > 0 && !applicable[domain] {
+			continue // excluded for this work type — don't scare the reviewer
+		}
 		dEmoji := "🟢"
 		if cd.Score < 0.5 {
 			dEmoji = "🔴"
@@ -83,6 +124,23 @@ func FormatPlanForApproval(state *WorkflowState, approvers []string) string {
 		sb.WriteString(fmt.Sprintf("- %s %s: %.0f%%\n", dEmoji, domain, cd.Score*100))
 	}
 	sb.WriteString("\n")
+
+	// M1.3 (governed delivery): plan preview — what is being approved. A card
+	// that gates a human must show the plan it gates (P-6a + P-12 companion:
+	// an empty plan is visible as an empty preview block).
+	if state.Plan != nil && len(state.Plan.Tasks) > 0 {
+		sb.WriteString("### Plan Preview\n")
+		for _, t := range state.Plan.Tasks {
+			agent := t.Agent
+			if agent == "" {
+				agent = "(inline)"
+			}
+			sb.WriteString(fmt.Sprintf("- **%s** · %s · %s\n", t.ID, agent, strings.ReplaceAll(truncate(t.Description, 120), "\n", " ")))
+		}
+		sb.WriteString("\n")
+	} else {
+		sb.WriteString("### Plan Preview\n⚠️ Plan produced no tasks — approve nothing until PLAN delivers a real plan.\n\n")
+	}
 
 	// Plan tasks
 	if state.Plan != nil && len(state.Plan.Tasks) > 0 {
@@ -153,6 +211,22 @@ func FormatReviewPackage(state *WorkflowState, gitDiff string, requiredReviewers
 	sb.WriteString("## 🔍 Post-Execution Review Required\n\n")
 	sb.WriteString(fmt.Sprintf("**Workflow:** %s\n\n", state.RunID))
 
+	// M5.3: visible corrections for rejected review/approval commands.
+	if lines := state.RejectedFeedbackLines(); len(lines) > 0 {
+		sb.WriteString("### ⚠️ Rejected Feedback Commands\n")
+		for _, line := range lines {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+
+	// M5.1 (governed delivery): work type makes weighting legible to the
+	// reviewer — a docs run is not scored against code-only dimensions.
+	wt := state.WorkTypeLabel()
+	if wt != "code" {
+		sb.WriteString(fmt.Sprintf("**Work type:** %s (code-only confidence domains excluded)\n\n", wt))
+	}
+
 	// Verification status — objective proof the committed code builds and its
 	// tests pass, so reviewers aren't relying on the model's say-so.
 	if v := state.Verification; v != nil {
@@ -162,6 +236,60 @@ func FormatReviewPackage(state *WorkflowState, gitDiff string, requiredReviewers
 		}
 		sb.WriteString(fmt.Sprintf("### Verification\n%s `%s` — %s (exit %d, %d attempt(s))\n\n",
 			emoji, v.Profile, status, v.ExitCode, v.Attempts))
+	}
+
+	// M1 (governed delivery): engine-reconciled demotions surface on the review
+	// card — a reviewer must see failed fact-checks before approving the run.
+	if lines := state.Reconciliation.DeficiencySummary(); len(lines) > 0 {
+		sb.WriteString("### ⛔ Engine Reconciliation Deficiencies\n")
+		for _, line := range lines {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+
+	// M4: baseline freshness — staleness must be visible BEFORE approval.
+	if warns := state.BaselineWarnings(); len(warns) > 0 {
+		sb.WriteString("### ⚠️ Baseline Freshness\n")
+		for _, line := range warns {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+	// M3: engine-queried delivery truth (push reconciled against remote).
+	if state.Delivery != nil && state.Delivery.Queried {
+		emoji := "✅"
+		note := fmt.Sprintf("in sync with origin/%s (%s)", state.Delivery.Branch, shortSHA(state.Delivery.RemoteHead))
+		if state.Delivery.CheckFailed != "" {
+			emoji = "❌"
+			note = state.Delivery.CheckFailed
+		}
+		if gap := state.DeliveryGaps(true); len(gap) > 0 {
+			emoji = "❌"
+		}
+		sb.WriteString(fmt.Sprintf("%s **Delivery:** %s\n\n", emoji, note))
+	}
+	if unmet := state.UnmetDeliveryExpectations(); len(unmet) > 0 {
+		sb.WriteString("### ⛔ Directive Deliverables Missing\n")
+		for _, line := range unmet {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+	// M2 (governed delivery): promise-vs-execution gaps the engine measured.
+	if gaps := state.EvidenceGaps(); len(gaps) > 0 {
+		sb.WriteString("### ⛔ Executed-Evidence Gaps\n")
+		for _, line := range gaps {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+	if missing := state.MissingRequiredReads(); len(missing) > 0 {
+		sb.WriteString("### ⛔ Required Reads Never Performed\n")
+		for _, p := range missing {
+			sb.WriteString(fmt.Sprintf("- `%s`\n", p))
+		}
+		sb.WriteString("\n")
 	}
 
 	// Completed tasks
@@ -187,6 +315,13 @@ func FormatReviewPackage(state *WorkflowState, gitDiff string, requiredReviewers
 				}
 				if len(task.Artifacts.FilePaths) > 0 {
 					sb.WriteString(fmt.Sprintf("  Files: %s\n", strings.Join(task.Artifacts.FilePaths, ", ")))
+				}
+				for _, vr := range task.Artifacts.ValidationRuns {
+					vEmoji := "✅"
+					if !vr.Passed {
+						vEmoji = "❌"
+					}
+					sb.WriteString(fmt.Sprintf("  Validation %s `%s` (exit %d)\n", vEmoji, vr.Profile, vr.ExitCode))
 				}
 			}
 		}
@@ -292,6 +427,56 @@ func FormatFinalReport(state *WorkflowState) string {
 	sb.WriteString(fmt.Sprintf("**Status:** %s\n", state.Status))
 	sb.WriteString(fmt.Sprintf("**Duration:** %s → %s\n\n", state.StartedAt, state.CompletedAt))
 
+	// M1 (governed delivery): engine-owned deficiencies render as named, hard
+	// evidence lines — the report can no longer hide a demoted task. Rendered
+	// whenever reconciliation demoted anything, regardless of status label.
+	if lines := state.Reconciliation.DeficiencySummary(); len(lines) > 0 {
+		sb.WriteString("### ⛔ Engine Reconciliation Deficiencies\n")
+		sb.WriteString("The engine verified task claims against on-disk deliverables. These claims failed:\n")
+		for _, line := range lines {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+
+	// M4: baseline freshness fact on the final report too.
+	if bc := state.Baseline; bc != nil && bc.Checked && !bc.Fresh {
+		sb.WriteString(fmt.Sprintf("⚠️ **Baseline:** origin moved +%d commit(s) since this run's base\n\n", bc.StaleCommits))
+	}
+	// M3: delivery truth + M2 evidence gaps + unread required files.
+	if state.Delivery != nil && state.Delivery.Queried {
+		emoji := "✅"
+		note := fmt.Sprintf("in sync with origin/%s (%s)", state.Delivery.Branch, shortSHA(state.Delivery.RemoteHead))
+		if state.Delivery.CheckFailed != "" {
+			emoji = "❌"
+			note = state.Delivery.CheckFailed
+		}
+		sb.WriteString(fmt.Sprintf("%s **Delivery:** %s\n\n", emoji, note))
+	}
+	// M3.2: unmet directive deliverables.
+	if unmet := state.UnmetDeliveryExpectations(); len(unmet) > 0 {
+		sb.WriteString("### ⛔ Directive Deliverables Missing\n")
+		for _, line := range unmet {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+	// M2: executed-evidence gaps + unread required files.
+	if gaps := state.EvidenceGaps(); len(gaps) > 0 {
+		sb.WriteString("### ⛔ Executed-Evidence Gaps\n")
+		for _, line := range gaps {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+	if missing := state.MissingRequiredReads(); len(missing) > 0 {
+		sb.WriteString("### ⛔ Required Reads Never Performed\n")
+		for _, p := range missing {
+			sb.WriteString(fmt.Sprintf("- `%s`\n", p))
+		}
+		sb.WriteString("\n")
+	}
+
 	sb.WriteString(formatTokenBudgetReport(state))
 	// Phase summary
 	sb.WriteString("### Phase Summary\n")
@@ -324,11 +509,12 @@ func FormatFinalReport(state *WorkflowState) string {
 	}
 	sb.WriteString("\n")
 
-	// Confidence
-	minConf := state.GetMinConfidence()
-	sb.WriteString(fmt.Sprintf("### Final Confidence: %.0f%%\n", minConf*100))
+	// Confidence (M5.1: work-type weighted — code-only domains excluded for
+	// docs/planning so a docs run doesn't report a scary 0% score).
+	minConf := state.GetMinConfidenceFor(defaultConfidenceDomains())
+	sb.WriteString(fmt.Sprintf("### Final Confidence (%s work): %.0f%%\n", state.WorkTypeLabel(), minConf*100))
 	for domain, cd := range state.ConfidenceMatrix {
-		sb.WriteString(fmt.Sprintf("- %s: %.0f%%\n", domain, cd.Score*100))
+		sb.WriteString(fmt.Sprintf("- %s: %.0f%%%s\n", domain, cd.Score*100, domainConfidenceExclusion(state, domain)))
 	}
 	sb.WriteString("\n")
 

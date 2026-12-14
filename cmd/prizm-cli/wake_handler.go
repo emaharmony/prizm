@@ -415,7 +415,7 @@ func (wh *WakeHandler) handleWorkflowStart(req workstart.Request) {
 	ctx, cancel := stdcontext.WithTimeout(stdcontext.Background(), 60*time.Minute)
 	defer cancel()
 
-log.Printf("[WAKE] workflow.start: project=%s repo=%s prompt=%q", resolved.ProjectID, resolved.RepoPath, truncate(req.Prompt, 80))
+	log.Printf("[WAKE] workflow.start: project=%s repo=%s prompt=%q", resolved.ProjectID, resolved.RepoPath, truncate(req.Prompt, 80))
 	// P-9 idempotency gate: one accepted request = one run. Same request_id replay
 	// surfaces the recorded run; identical (project, prompt) active run refuses
 	// unless the caller forced it. Ledger errors fail closed.
@@ -3163,10 +3163,18 @@ func (wh *WakeHandler) runGatedLoopRunID(ctx stdcontext.Context, project *orches
 		}
 	}
 
+	// M2.2: directive required-reads contract (engine-enforced reads).
+	requiredReads := parseRequiredReadsDirective(taskPrompt)
+	// M3.2: directive deliverables contract (engine-verified file existence).
+	deliverables := parseDeliverablesDirective(taskPrompt)
+	// M4.1: directive baseline pin (engine fetch + merge-base at run start).
+	baselinePin := parseBaselineDirective(taskPrompt)
+	// M5.1: work type for domain weighting (empty = code default).
+	workType := parseWorkTypeDirective(taskPrompt)
 	// System prompt (project-aware, no hardcoded paths) + tool schemas.
 	// Under worktree isolation the model is pointed at workRoot and told the
 	// run branch already exists.
-	systemPromptFull := wh.buildGatedLoopSystemPrompt(project, taskPrompt, workRoot, requirePush)
+	systemPromptFull := wh.buildGatedLoopSystemPrompt(project, taskPrompt, workRoot, requirePush, requiredReads)
 	if runBranch != "" {
 		systemPromptFull += fmt.Sprintf("\n## Worktree isolation\nThis run is isolated in its own git worktree, already checked out on branch `%s`. Do NOT create a new branch (skip git_checkout with create=true) — commit and push on the current branch.\n", runBranch)
 	}
@@ -3251,6 +3259,7 @@ func (wh *WakeHandler) runGatedLoopRunID(ctx stdcontext.Context, project *orches
 	getBranch := func() string { return wh.getCurrentBranchIn(workRoot) }
 
 	log.Printf("[GATED-LOOP] starting %q project=%s repo=%s (%d phases)", config.Name, projectID, workRoot, len(config.Phases))
+	runBranchForEngine := getBranch()
 	wfState, driveErr := engine.Drive(ctx, llm, toolFn, v2.DriveOptions{
 		SystemPrompt:        systemPromptFull,
 		UserPrompt:          userPromptFull,
@@ -3260,6 +3269,11 @@ func (wh *WakeHandler) runGatedLoopRunID(ctx stdcontext.Context, project *orches
 		Channel:             channel,
 		GetBranch:           getBranch,
 		SkipPushRequirement: !requirePush,
+		RequiredReads:       requiredReads,
+		Deliverables:        deliverables,
+		BaselinePin:         baselinePin,
+		WorkType:            workType,
+		RunBranch:           runBranchForEngine,
 	})
 	if driveErr != nil {
 		log.Printf("[GATED-LOOP] ended: %v", driveErr)
@@ -3333,7 +3347,75 @@ func forwardDurableDelegationOutcomes(ctx stdcontext.Context, outbox *prizmevent
 	return nil
 }
 
-func (wh *WakeHandler) buildGatedLoopSystemPrompt(project *orchestrator.ProjectConfig, taskPrompt, repoPath string, requirePush bool) string {
+// parseWorkTypeDirective extracts a WORK_TYPE line from a task prompt:
+// "WORK_TYPE: docs" — drives M5.1 domain weighting on gates and cards.
+func parseWorkTypeDirective(taskPrompt string) string {
+	for _, line := range strings.Split(taskPrompt, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "WORK_TYPE:") {
+			return strings.ToLower(strings.TrimSpace(strings.TrimPrefix(line, "WORK_TYPE:")))
+		}
+	}
+	return ""
+}
+
+// parseBaselineDirective extracts a BASELINE pin line from a task prompt:
+// "BASELINE: <sha-or-ref>" (single line). Empty → engine compares origin/main.
+func parseBaselineDirective(taskPrompt string) string {
+	for _, line := range strings.Split(taskPrompt, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "BASELINE:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "BASELINE:"))
+		}
+	}
+	return ""
+}
+
+// parseDeliverablesDirective extracts DELIVERABLES lines from a task prompt:
+// "DELIVERABLES: docs/x.md, RUNS.md" (one or more lines). Paths are file
+// contracts the engine verifies exist at final (M3.2), relative to repo root.
+func parseDeliverablesDirective(taskPrompt string) []string {
+	var out []string
+	for _, line := range strings.Split(taskPrompt, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "DELIVERABLES:") {
+			continue
+		}
+		list := strings.TrimSpace(strings.TrimPrefix(line, "DELIVERABLES:"))
+		list = strings.Trim(list, "[]")
+		for _, p := range strings.Split(list, ",") {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// parseRequiredReadsDirective extracts REQUIRED_READS lines from a task
+// prompt: "REQUIRED_READS: path1, path2" (one or more lines). Path-relative.
+// Unknown/empty parsing is harmless: no lines → empty contract → no enforcement.
+func parseRequiredReadsDirective(taskPrompt string) []string {
+	var out []string
+	for _, line := range strings.Split(taskPrompt, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "REQUIRED_READS:") {
+			continue
+		}
+		list := strings.TrimSpace(strings.TrimPrefix(line, "REQUIRED_READS:"))
+		list = strings.Trim(list, "[]")
+		for _, p := range strings.Split(list, ",") {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+func (wh *WakeHandler) buildGatedLoopSystemPrompt(project *orchestrator.ProjectConfig, taskPrompt, repoPath string, requirePush bool, requiredReads []string) string {
 	var b strings.Builder
 	b.WriteString("You are an autonomous engineering agent running a gated dev loop. You build production-quality code.\n\n")
 	b.WriteString("## Task (assigned by the system — do not deviate)\n")
@@ -3343,7 +3425,11 @@ func (wh *WakeHandler) buildGatedLoopSystemPrompt(project *orchestrator.ProjectC
 	if project != nil && project.StateFile != "" {
 		fmt.Fprintf(&b, "- State file: %s\n", project.StateFile)
 	}
-	b.WriteString("- Relative file paths resolve against the repo root above.\n\n")
+	b.WriteString("- Relative file paths resolve against the repo root above.\n")
+	if len(requiredReads) > 0 {
+		fmt.Fprintf(&b, "- REQUIRED READS (engine-enforced): %s\n  The engine records sha256 receipts on every read_file call. Files never read become named deficiencies on the review card.\n", strings.Join(requiredReads, ", "))
+	}
+	b.WriteString("\n")
 	b.WriteString(`## How the loop works
 You move through phases: PROBE -> RESEARCH -> PLAN -> FEEDBACK_PRE -> EXECUTION -> FEEDBACK_POST -> REPORT.
 The system tells you the current phase, the allowed tools, and the completion signal. Follow them.

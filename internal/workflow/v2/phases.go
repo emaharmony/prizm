@@ -232,6 +232,27 @@ func (p *ExecutionPhase) MaxIterations() int     { return p.MaxIter }
 
 func (p *ExecutionPhase) Enter(_ context.Context, state *WorkflowState) error {
 	state.SetPhaseStatus("EXECUTION", PhaseStatusInProgress)
+	// M2 (governed delivery): surface the execution-evidence contract up front
+	// so the model knows the engine will verify promised validations and
+	// required reads mechanically. Silent contracts are unfair contracts.
+	if state.Plan != nil {
+		var promised []string
+		for _, t := range state.Plan.Tasks {
+			if len(t.ValidationProfiles) > 0 {
+				promised = append(promised, fmt.Sprintf("%s: run_validation %s", t.ID, strings.Join(t.ValidationProfiles, " + ")))
+			}
+		}
+		if len(promised) > 0 {
+			msg := "VALIDATION CONTRACT — the engine will execute and record these before completion, per planned task:\n" +
+				strings.Join(promised, "\n") + "\n" +
+				"Tasks whose promised validation never runs are demoted: claimed completion without executed proof is a deficiency."
+			state.AddSystemMessage("EXECUTION", msg)
+		}
+	}
+	if missing := state.MissingRequiredReads(); len(missing) > 0 {
+		state.AddSystemMessage("EXECUTION", "REQUIRED READS still unmet: "+strings.Join(missing, ", ")+
+			". Read each file with read_file before finishing; unread required files are deficiencies.")
+	}
 	return nil
 }
 
@@ -597,6 +618,7 @@ func parseTasks(text string, state *WorkflowState) {
 		agent := ""
 		success := ""
 		var dependsOn []string
+		var validation []string
 
 		// Bug-fix: many models emit "TASK: id | free description text | agent"
 		// without the labeled prefixes. Treat the first unlabeled segment as the
@@ -621,6 +643,15 @@ func parseTasks(text string, state *WorkflowState) {
 				}
 			case strings.HasPrefix(part, "success:"):
 				success = strings.TrimSpace(strings.TrimPrefix(part, "success:"))
+			case strings.HasPrefix(part, "validation:"):
+				v := strings.TrimSpace(strings.TrimPrefix(part, "validation:"))
+				v = strings.Trim(v, "[]")
+				for _, vp := range strings.Split(v, ",") {
+					vp = strings.TrimSpace(vp)
+					if vp != "" {
+						validation = append(validation, vp)
+					}
+				}
 			case part != "":
 				unlabeled = append(unlabeled, part)
 			}
@@ -633,12 +664,13 @@ func parseTasks(text string, state *WorkflowState) {
 		}
 
 		task := PlanTask{
-			ID:              id,
-			Description:     desc,
-			Agent:           agent,
-			DependsOn:       dependsOn,
-			SuccessCriteria: success,
-			Status:          "pending",
+			ID:                 id,
+			Description:        desc,
+			Agent:              agent,
+			DependsOn:          dependsOn,
+			SuccessCriteria:    success,
+			ValidationProfiles: validation,
+			Status:             "pending",
 		}
 
 		// Add to plan
@@ -682,6 +714,7 @@ func parsePlanCreate(text string, state *WorkflowState) {
 		id := fmt.Sprintf("T%d", i+1)
 		title := ""
 		agent := ""
+		var validation []string
 		switch v := rs.(type) {
 		case map[string]interface{}:
 			if sID, ok := v["id"].(string); ok && strings.TrimSpace(sID) != "" {
@@ -692,6 +725,13 @@ func parsePlanCreate(text string, state *WorkflowState) {
 				title, _ = v["description"].(string)
 			}
 			agent, _ = v["agent"].(string)
+			if vraw, ok := v["validation"].([]interface{}); ok {
+				for _, vv := range vraw {
+					if s, ok := vv.(string); ok && strings.TrimSpace(s) != "" {
+						validation = append(validation, strings.TrimSpace(s))
+					}
+				}
+			}
 		case string:
 			title = v
 		default:
@@ -704,10 +744,11 @@ func parsePlanCreate(text string, state *WorkflowState) {
 			continue
 		}
 		tasks = append(tasks, PlanTask{
-			ID:          id,
-			Description: title,
-			Agent:       agent,
-			Status:      "pending",
+			ID:                 id,
+			Description:        title,
+			Agent:              agent,
+			ValidationProfiles: validation,
+			Status:             "pending",
 		})
 	}
 	if len(tasks) == 0 {

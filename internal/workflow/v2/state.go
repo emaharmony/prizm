@@ -24,6 +24,11 @@ const (
 	// token or wall-clock ceiling. Distinct from StatusCompleted so a consumer
 	// polling the terminal status can tell a budget-killed run from a clean one.
 	StatusBudgetExhausted WorkflowStatus = "budget_exhausted"
+	// StatusCompletedWithDeficiencies (M1, governed delivery): the run finished
+	// but engine reconciliation demoted at least one task claim — the deliverable
+	// the model claimed does not exist on disk, or the task never ran. Never
+	// produced by the model; only by claimTaskArtifacts facts.
+	StatusCompletedWithDeficiencies WorkflowStatus = "completed_with_deficiencies"
 )
 
 // PhaseStatus represents the status of a single phase.
@@ -40,41 +45,66 @@ const (
 // WorkflowState is the complete state of a Natural Gates workflow run.
 // Persisted to disk for resumability. This is the single source of truth.
 type WorkflowState struct {
-	mu                    sync.RWMutex
-	WorkflowName          string                       `json:"workflow_name"`
-	Version               int                          `json:"version"`
-	MaxTotalTokens        int                          `json:"max_total_tokens,omitempty"`
-	Status                WorkflowStatus               `json:"status"`
-	RunID                 string                       `json:"run_id"`
-	CorrelationID         string                       `json:"correlation_id"`
-	ProjectID             string                       `json:"project_id,omitempty"`
-	RepoPath              string                       `json:"repo_path,omitempty"`
-	Channel               string                       `json:"channel,omitempty"`
-	RequirePush           bool                         `json:"require_push,omitempty"`
-	CurrentPhaseIdx       int                          `json:"current_phase_idx"`
-	NextPhase             string                       `json:"next_phase,omitempty"`
-	PauseReason           string                       `json:"pause_reason,omitempty"`
-	PhaseStates           map[string]*PhaseState       `json:"phase_states"`
-	Assumptions           []Assumption                 `json:"assumptions"`
-	ConfidenceMatrix      map[string]*ConfidenceDomain `json:"confidence_matrix"`
-	Plan                  *PlanGraph                   `json:"plan,omitempty"`
-	Delegations           []DelegationState            `json:"delegations,omitempty"`
-	Feedback              *FeedbackState               `json:"feedback,omitempty"`
-	Report                *ReportState                 `json:"report,omitempty"`
-	Verification          *VerificationRecord          `json:"verification,omitempty"`
-	Rollback              *RollbackRecord              `json:"rollback,omitempty"`
-	SystemMessages        map[string][]string          `json:"system_messages,omitempty"` // messages to inject per phase
+	mu               sync.RWMutex
+	WorkflowName     string                       `json:"workflow_name"`
+	Version          int                          `json:"version"`
+	MaxTotalTokens   int                          `json:"max_total_tokens,omitempty"`
+	Status           WorkflowStatus               `json:"status"`
+	RunID            string                       `json:"run_id"`
+	CorrelationID    string                       `json:"correlation_id"`
+	ProjectID        string                       `json:"project_id,omitempty"`
+	RepoPath         string                       `json:"repo_path,omitempty"`
+	Channel          string                       `json:"channel,omitempty"`
+	RequirePush      bool                         `json:"require_push,omitempty"`
+	CurrentPhaseIdx  int                          `json:"current_phase_idx"`
+	NextPhase        string                       `json:"next_phase,omitempty"`
+	PauseReason      string                       `json:"pause_reason,omitempty"`
+	PhaseStates      map[string]*PhaseState       `json:"phase_states"`
+	Assumptions      []Assumption                 `json:"assumptions"`
+	ConfidenceMatrix map[string]*ConfidenceDomain `json:"confidence_matrix"`
+	Plan             *PlanGraph                   `json:"plan,omitempty"`
+	Delegations      []DelegationState            `json:"delegations,omitempty"`
+	Feedback         *FeedbackState               `json:"feedback,omitempty"`
+	Report           *ReportState                 `json:"report,omitempty"`
+	Verification     *VerificationRecord          `json:"verification,omitempty"`
+	Rollback         *RollbackRecord              `json:"rollback,omitempty"`
+	// Reconciliation is the engine-owned M1 fact-check of claimed plan task
+	// statuses against on-disk deliverables
+	// (docs/design/GOVERNED_DELIVERY_MILESTONES.md M1.1/M1.2).
+	Reconciliation *Reconciliation `json:"reconciliation,omitempty"`
+	// M2 (governed delivery): mechanical proof log — every executed tool call
+	// with its path args (read receipts, validation reads) and executed
+	// validation profiles. The engine writes it; the model cannot edit it.
+	ToolProof []ToolEvent `json:"tool_proof,omitempty"`
+	// RequiredReadReceipts (M2.2): directive-declared files the model MUST read
+	// before EXECUTION; the engine records sha256 receipts via read_file calls.
+	RequiredReads []string               `json:"required_reads,omitempty"`
+	ReadReceipts  map[string]ReadReceipt `json:"read_receipts,omitempty"`
+	// Delivery (M3): engine-queried remote state for the run branch.
+	Delivery *RemoteState `json:"delivery,omitempty"`
+	// DeliveryExpectations (M3.2): directive-declared deliverable contract.
+	DeliveryExpectations []DeliveryExpectation `json:"delivery_expectations,omitempty"`
+	// Baseline (M4): engine-checked freshness of the run base vs origin.
+	Baseline *BaselineCheck `json:"baseline,omitempty"`
+	// WorkType (M5.1): directive-declared work genre for domain weighting
+	// ("docs", "planning", "code", "mixed", "infra"). Empty = code (default).
+	WorkType string `json:"work_type,omitempty"`
+	// RejectedFeedback (M5.3): gate-visible corrections for invalid feedback
+	// commands (unknown decision strings, unauthorized identities). Rendered
+	// on the next pause card so wrong commands never die silently.
+	RejectedFeedback []FeedbackRejection `json:"rejected_feedback,omitempty"`
+	SystemMessages   map[string][]string `json:"system_messages,omitempty"` // messages to inject per phase
 	// PromptFingerprint records the normalized prompt SHA (P-9 idempotency) so
 	// LoadActiveRuns can match identical active work without trusting file names.
-	PromptFingerprint string                       `json:"prompt_fingerprint,omitempty"`
-	AgentRegistry         map[string]*AgentInfo        `json:"agent_registry,omitempty"`
-	TotalPromptTokens     int                          `json:"total_prompt_tokens,omitempty"`
-	TotalCompletionTokens int                          `json:"total_completion_tokens,omitempty"`
-	LocalPromptTokens     int                          `json:"local_prompt_tokens,omitempty"`
-	LocalCompletionTokens int                          `json:"local_completion_tokens,omitempty"`
-	StartedAt             string                       `json:"started_at"`
-	UpdatedAt             string                       `json:"updated_at"`
-	CompletedAt           string                       `json:"completed_at,omitempty"`
+	PromptFingerprint     string                `json:"prompt_fingerprint,omitempty"`
+	AgentRegistry         map[string]*AgentInfo `json:"agent_registry,omitempty"`
+	TotalPromptTokens     int                   `json:"total_prompt_tokens,omitempty"`
+	TotalCompletionTokens int                   `json:"total_completion_tokens,omitempty"`
+	LocalPromptTokens     int                   `json:"local_prompt_tokens,omitempty"`
+	LocalCompletionTokens int                   `json:"local_completion_tokens,omitempty"`
+	StartedAt             string                `json:"started_at"`
+	UpdatedAt             string                `json:"updated_at"`
+	CompletedAt           string                `json:"completed_at,omitempty"`
 }
 
 // PhaseState tracks the state of a single phase.
@@ -137,14 +167,18 @@ type PlanTask struct {
 	// Capability, when set, is the capability an agent must hold to run this
 	// task. It enables capability-aware routing/validation: a task delegated to
 	// an agent that lacks it fails closed. Empty = no capability requirement.
-	Capability      string         `json:"capability,omitempty"`
-	DependsOn       []string       `json:"depends_on,omitempty"`
-	SuccessCriteria string         `json:"success_criteria"`
-	RiskLevel       string         `json:"risk_level"`
-	Status          string         `json:"status"` // pending|in_progress|completed|failed
-	StartedAt       string         `json:"started_at,omitempty"`
-	CompletedAt     string         `json:"completed_at,omitempty"`
-	Artifacts       *TaskArtifacts `json:"artifacts,omitempty"`
+	Capability      string   `json:"capability,omitempty"`
+	DependsOn       []string `json:"depends_on,omitempty"`
+	SuccessCriteria string   `json:"success_criteria"`
+	RiskLevel       string   `json:"risk_level"`
+	// ValidationProfiles (M2, governed delivery): validation profile names this
+	// task promises to run. Names only — the ENGINE resolves them against the
+	// registered allowlist and executes; the model never supplies commands.
+	ValidationProfiles []string       `json:"validation_profiles,omitempty"`
+	Status             string         `json:"status"` // pending|in_progress|completed|failed
+	StartedAt          string         `json:"started_at,omitempty"`
+	CompletedAt        string         `json:"completed_at,omitempty"`
+	Artifacts          *TaskArtifacts `json:"artifacts,omitempty"`
 }
 
 // TaskArtifacts tracks the proof of work for a task.
@@ -153,6 +187,17 @@ type TaskArtifacts struct {
 	CommitHash string   `json:"commit_hash,omitempty"`
 	BranchName string   `json:"branch_name,omitempty"`
 	PRURL      string   `json:"pr_url,omitempty"`
+	// ValidationRuns (M2): engine-executed validation results backing this task.
+	// Populated by the engine, never by the model.
+	ValidationRuns []ValidationRun `json:"validation_runs,omitempty"`
+}
+
+// ValidationRun is one executed validation profile for a task (M2.1).
+type ValidationRun struct {
+	Profile  string `json:"profile"`
+	Passed   bool   `json:"passed"`
+	ExitCode int    `json:"exit_code"`
+	RanAt    string `json:"ran_at"`
 }
 
 // RiskMitigation links a low-confidence domain to a mitigation strategy.
@@ -430,6 +475,28 @@ func (s *WorkflowState) GetMinConfidence() float64 {
 	min := 1.0
 	for _, cd := range s.ConfidenceMatrix {
 		if cd.Score < min {
+			min = cd.Score
+		}
+	}
+	return min
+}
+
+// GetMinConfidenceFor (M5.1) is the work-type-weighted variant: the minimum
+// across the APPLICABLE domains only (docs/planning exclude code-only ones).
+func (s *WorkflowState) GetMinConfidenceFor(domains []string) float64 {
+	applicable := s.ApplicableConfidenceDomains(domains)
+	if len(applicable) == 0 {
+		return s.GetMinConfidence()
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	set := make(map[string]bool, len(applicable))
+	for _, d := range applicable {
+		set[d] = true
+	}
+	min := 1.0
+	for name, cd := range s.ConfidenceMatrix {
+		if set[name] && cd.Score < min {
 			min = cd.Score
 		}
 	}

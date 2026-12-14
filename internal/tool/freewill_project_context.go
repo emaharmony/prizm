@@ -255,6 +255,13 @@ func readFreewillTrackedContextBlob(ctx context.Context, root, rel, headSHA stri
 	if !validGitSHA1(headSHA) {
 		return nil, errors.New("tool: Freewill exact project context Git HEAD is invalid")
 	}
+	// Resolve the root to its real path before containment checks: callers may
+	// hold a path whose prefix traverses a symlinked system directory (e.g.
+	// macOS /var → /private/var), which otherwise fails filepath.Rel against
+	// the symlink-resolved full-file path.
+	if resolvedRoot, rerr := filepath.EvalSymlinks(root); rerr == nil && filepath.IsAbs(resolvedRoot) {
+		root = resolvedRoot
+	}
 	path := filepath.FromSlash(rel)
 	current := root
 	for _, part := range strings.Split(path, string(filepath.Separator)) {

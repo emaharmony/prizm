@@ -64,9 +64,19 @@ type ConfidenceThresholdGate struct {
 func (g *ConfidenceThresholdGate) Name() string { return "confidence_threshold" }
 
 func (g *ConfidenceThresholdGate) Evaluate(state *WorkflowState) GateResult {
+	// M5.1 (governed delivery): work-type weighting — docs/planning runs do not
+	// score 0% on code-only domains through no fault of the work. Applicable
+	// domains come from the engine-declared work type (mechanical filter),
+	// evaluated on a local copy so the gate config itself is never mutated.
+	domains := g.Domains
+	if len(domains) > 0 {
+		if applicable := state.ApplicableConfidenceDomains(domains); len(applicable) > 0 {
+			domains = applicable
+		}
+	}
 	anySet := false
-	for _, cd := range state.ConfidenceMatrix {
-		if cd.Score > 0 {
+	for _, domain := range domains {
+		if cd, ok := state.ConfidenceMatrix[domain]; ok && cd.Score > 0 {
 			anySet = true
 			break
 		}
@@ -79,7 +89,7 @@ func (g *ConfidenceThresholdGate) Evaluate(state *WorkflowState) GateResult {
 			Missing: g.Domains,
 		}
 	}
-	minConfidence := state.GetMinConfidence()
+	minConfidence := state.GetMinConfidenceFor(g.Domains)
 	passed := minConfidence >= g.Threshold
 
 	result := GateResult{
@@ -91,7 +101,7 @@ func (g *ConfidenceThresholdGate) Evaluate(state *WorkflowState) GateResult {
 	if !passed {
 		// Find the weakest domains
 		var weak []string
-		for _, domain := range g.Domains {
+		for _, domain := range domains {
 			if cd, ok := state.ConfidenceMatrix[domain]; ok {
 				if cd.Score < g.Threshold {
 					weak = append(weak, fmt.Sprintf("%s: %.2f", domain, cd.Score))

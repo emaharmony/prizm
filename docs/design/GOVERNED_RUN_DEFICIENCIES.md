@@ -148,6 +148,21 @@
 
 — end P-11 —
 
+## P-12 · PLAN bridge emits empty plan; engine accepts it and gates on nothing (2026-12-11 18:14, run gl-1797030863)
+
+**Observed:** run `gl-1797030863` (M2C part-4 directive, fresh launch via `workflow start`): PROBE/RESEARCH/PLAN all completed (PLAN: 5 iterations, 70,975+528 tokens) but the plan bridge produced `{"completeness_score": 0, "tasks": []}`. The engine marked PLAN `completed`, advanced to FEEDBACK_PRE ("Waiting for plan approval") and sent approval cards for a plan containing **zero tasks** — a gate that asks Ema to approve nothing. Separate defect trail: a NATS feedback response with `decision: "changes"` was silently ignored (engine expects `changes_requested`), leaving `revision_count: 0` and no unauthorized-identity log line to explain why — dead-signal path with no user-visible feedback on the card either.
+
+**Root cause:** two-fold. (a) The phase completion check validates that the plan phase RAN, not that it PRODUCED a non-empty task list — a structural output schema the engine itself owns. (b) The feedback-response handler drops unsupported decision strings and non-approver identities without surfacing anything to the requesting card/channel.
+
+**Proposed change (BEST fix):** validate plan-bridge output at PLAN exit: `len(tasks) == 0` (or `completeness_score == 0`) ⇒ PLAN re-enters (bounded retries), and if retries exhaust, run ends `failed` with reason "plan bridge produced no tasks" — never gate a human on an empty plan. Card preview (P-6) would have shown this instantly. Additionally: unknown decision strings or unauthorized identities on `workflow.feedback.response` must emit one card-visible correction line ("decision X not recognized for this gate") instead of silence.
+
+**Acceptance test:** force a plan bridge to return 0 tasks ⇒ engine retries PLAN ≥1 time, then fails the run loudly; approval card never renders with empty tasks. A feedback response with decision "changes" ⇒ card/channel shows the decision-vocabulary correction.
+
+— end P-12 —
+
+
+**2026-12-11 update (Ema directive: "system should be in charge of making sure the model delivers"):** the fix strategy above is now organized into enforced milestones with exit criteria — see [GOVERNED_DELIVERY_MILESTONES.md](GOVERNED_DELIVERY_MILESTONES.md). M1 closes P-1/P-7/P-12; M2 closes P-4/P-5; M3 closes P-2; M4 closes P-3; M5 closes P-6/P-8. P-9 shipped (PR #193); P-11 evidence stands as the repeat-failure record.
+
 ## Cross-cutting fix strategy
 
 | Order | Change | Why first |
@@ -170,3 +185,17 @@
 - Runs that DID work (should also be recorded): plan bridge produced real 7-task plans on 12/10 (vs. 0-task plans on 12/06); dual-button approvals worked end-to-end (pre+post); wall-clock completed within budget on a 21-minute run; canonical aliasing of `rhemma`→`ema` held.
 
 — Lumi, 2026-12-10
+
+## Closure Annotations (2026-12-14, governed delivery milestones)
+
+Implemented and verified on branch `docs/governed-delivery-milestones` (PR #197), commits a3ce92d (docs), c14267a (M1), 44faf34 (M2), 85c2cbb (M3), d007ea6 (M4), 0df3588 (M5):
+
+- **P-1: closed by PR #197** — M1 engine-owned task reconciliation (artifact facts, failed claims never upgraded).
+- **P-2: closed by PR #197** — M2.3 executed-evidence demotion + M3.1 remote delivery reconciliation (ls-remote vs local HEAD).
+- **P-3: closed by PR #197** — M4 baseline reconciliation (fetch + merge-base at run start, visible on approval card).
+- **P-4: closed by PR #197** — M2.1 per-task validation profiles engine-executed from the allowlist.
+- **P-5: closed by PR #197** — M2.2 required-reads sha256 receipts from the engine-owned tool-event log.
+- **P-7: closed by PR #197** — M1 reconciliation substrate (missing artifacts demote, never upgrade).
+- **P-6: partially closed by PR #197** — M5.1 work-type-weighted cards + M5.3 rejection surfacing; residual card polish tracked as future work.
+- **P-8: partially closed by PR #197** — pause-aware budget clock verified pre-existing (budgetClock + late-approval regression test); card-time clock UX remains.
+- **P-12: engine fix implemented in PR #197 (M1.3)** — hollow-plan rejection with bounded retries; PR #196 continues independently.
