@@ -84,6 +84,12 @@ type DriveOptions struct {
 	// model to read before EXECUTION completes. Receipts (sha256) recorded by
 	// the engine on each actual read_file call. Unread files = named deficiency.
 	RequiredReads []string
+	// RunBranch (M3): the branch this run delivers to; engine-verified against
+	// the remote when RequirePush is set. Empty disables remote reconciliation.
+	RunBranch string
+	// Deliverables (M3.2): directive-declared file contracts verified to exist
+	// at run end regardless of task claims. Empty disables the check.
+	Deliverables []string
 }
 
 // codeMutationTools are blocked while on a protected branch during EXECUTION.
@@ -131,6 +137,8 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 	}
 	// M2.2: record the directive's required-reads contract before any reads.
 	e.state.SetRequiredReads(opts.RequiredReads)
+	// M3.2: record the directive's deliverables contract.
+	e.state.SetDeliveryExpectations(opts.Deliverables)
 	e.emitEvent("workflow.started", map[string]any{"workflow": e.config.Name})
 
 	messages := []Message{
@@ -716,6 +724,13 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 				e.emitEvent("task.evidence_demoted", map[string]any{"count": len(demoted)})
 			}
 			e.state.ReconcilePlanTasks(opts.RepoPath, false)
+			// M3.1: reconcile the run's delivery promise against the remote.
+			if ds := e.state.ReconcileDelivery(ctx, opts.RepoPath, opts.RunBranch, !opts.SkipPushRequirement); ds != nil {
+				e.emitEvent("workflow.delivery_reconciled", map[string]any{
+					"branch": ds.Branch, "in_sync": ds.InSync, "queried": ds.Queried,
+					"note": ds.CheckFailed,
+				})
+			}
 			if missing := e.state.MissingRequiredReads(); len(missing) > 0 {
 				e.emitEvent("task.required_reads_missing", map[string]any{"paths": missing})
 				log.Printf("[M2] required reads unmet at EXECUTION exit: %v", missing)
@@ -802,6 +817,19 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 			e.emitEvent("task.evidence_demoted", map[string]any{"count": len(demoted), "final": true})
 		}
 		rec := e.state.ReconcilePlanTasks(opts.RepoPath, true)
+		// M3.2: verify declared deliverables exist at final (mechanical).
+		_ = e.state.VerifyDeliveryExpectations(opts.RepoPath)
+		// M3: delivery gaps participate in honest completion. A run that
+		// promised push but never delivered does not end plain-completed.
+		if e.state.Status == StatusCompleted {
+			deficient := len(e.state.DeliveryGaps(!opts.SkipPushRequirement)) > 0
+			if len(e.state.UnmetDeliveryExpectations()) > 0 {
+				deficient = true
+			}
+			if deficient {
+				e.state.Status = StatusCompletedWithDeficiencies
+			}
+		}
 		if rec.Deficient && e.state.Status == StatusCompleted {
 			e.state.Status = StatusCompletedWithDeficiencies
 			e.emitEvent("workflow.completed_with_deficiencies", map[string]any{

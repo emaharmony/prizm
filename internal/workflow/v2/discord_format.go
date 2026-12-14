@@ -191,6 +191,26 @@ func FormatReviewPackage(state *WorkflowState, gitDiff string, requiredReviewers
 		sb.WriteString("\n")
 	}
 
+	// M3: engine-queried delivery truth (push reconciled against remote).
+	if state.Delivery != nil && state.Delivery.Queried {
+		emoji := "✅"
+		note := fmt.Sprintf("in sync with origin/%s (%s)", state.Delivery.Branch, shortSHA(state.Delivery.RemoteHead))
+		if state.Delivery.CheckFailed != "" {
+			emoji = "❌"
+			note = state.Delivery.CheckFailed
+		}
+		if gap := state.DeliveryGaps(true); len(gap) > 0 {
+			emoji = "❌"
+		}
+		sb.WriteString(fmt.Sprintf("%s **Delivery:** %s\n\n", emoji, note))
+	}
+	if unmet := state.UnmetDeliveryExpectations(); len(unmet) > 0 {
+		sb.WriteString("### ⛔ Directive Deliverables Missing\n")
+		for _, line := range unmet {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
 	// M2 (governed delivery): promise-vs-execution gaps the engine measured.
 	if gaps := state.EvidenceGaps(); len(gaps) > 0 {
 		sb.WriteString("### ⛔ Executed-Evidence Gaps\n")
@@ -354,6 +374,24 @@ func FormatFinalReport(state *WorkflowState) string {
 		sb.WriteString("\n")
 	}
 
+	// M3: delivery truth + M2 evidence gaps + unread required files.
+	if state.Delivery != nil && state.Delivery.Queried {
+		emoji := "✅"
+		note := fmt.Sprintf("in sync with origin/%s (%s)", state.Delivery.Branch, shortSHA(state.Delivery.RemoteHead))
+		if state.Delivery.CheckFailed != "" {
+			emoji = "❌"
+			note = state.Delivery.CheckFailed
+		}
+		sb.WriteString(fmt.Sprintf("%s **Delivery:** %s\n\n", emoji, note))
+	}
+	// M3.2: unmet directive deliverables.
+	if unmet := state.UnmetDeliveryExpectations(); len(unmet) > 0 {
+		sb.WriteString("### ⛔ Directive Deliverables Missing\n")
+		for _, line := range unmet {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
 	// M2: executed-evidence gaps + unread required files.
 	if gaps := state.EvidenceGaps(); len(gaps) > 0 {
 		sb.WriteString("### ⛔ Executed-Evidence Gaps\n")

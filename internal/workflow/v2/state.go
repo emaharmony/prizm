@@ -78,9 +78,13 @@ type WorkflowState struct {
 	ToolProof []ToolEvent `json:"tool_proof,omitempty"`
 	// RequiredReadReceipts (M2.2): directive-declared files the model MUST read
 	// before EXECUTION; the engine records sha256 receipts via read_file calls.
-	RequiredReads  []string               `json:"required_reads,omitempty"`
-	ReadReceipts   map[string]ReadReceipt `json:"read_receipts,omitempty"`
-	SystemMessages map[string][]string    `json:"system_messages,omitempty"` // messages to inject per phase
+	RequiredReads []string               `json:"required_reads,omitempty"`
+	ReadReceipts  map[string]ReadReceipt `json:"read_receipts,omitempty"`
+	// Delivery (M3): engine-queried remote state for the run branch.
+	Delivery *RemoteState `json:"delivery,omitempty"`
+	// DeliveryExpectations (M3.2): directive-declared deliverable contract.
+	DeliveryExpectations []DeliveryExpectation `json:"delivery_expectations,omitempty"`
+	SystemMessages       map[string][]string   `json:"system_messages,omitempty"` // messages to inject per phase
 	// PromptFingerprint records the normalized prompt SHA (P-9 idempotency) so
 	// LoadActiveRuns can match identical active work without trusting file names.
 	PromptFingerprint     string                `json:"prompt_fingerprint,omitempty"`

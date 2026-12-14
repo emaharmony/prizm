@@ -3165,6 +3165,8 @@ func (wh *WakeHandler) runGatedLoopRunID(ctx stdcontext.Context, project *orches
 
 	// M2.2: directive required-reads contract (engine-enforced reads).
 	requiredReads := parseRequiredReadsDirective(taskPrompt)
+	// M3.2: directive deliverables contract (engine-verified file existence).
+	deliverables := parseDeliverablesDirective(taskPrompt)
 	// System prompt (project-aware, no hardcoded paths) + tool schemas.
 	// Under worktree isolation the model is pointed at workRoot and told the
 	// run branch already exists.
@@ -3253,6 +3255,7 @@ func (wh *WakeHandler) runGatedLoopRunID(ctx stdcontext.Context, project *orches
 	getBranch := func() string { return wh.getCurrentBranchIn(workRoot) }
 
 	log.Printf("[GATED-LOOP] starting %q project=%s repo=%s (%d phases)", config.Name, projectID, workRoot, len(config.Phases))
+	runBranchForEngine := getBranch()
 	wfState, driveErr := engine.Drive(ctx, llm, toolFn, v2.DriveOptions{
 		SystemPrompt:        systemPromptFull,
 		UserPrompt:          userPromptFull,
@@ -3263,6 +3266,8 @@ func (wh *WakeHandler) runGatedLoopRunID(ctx stdcontext.Context, project *orches
 		GetBranch:           getBranch,
 		SkipPushRequirement: !requirePush,
 		RequiredReads:       requiredReads,
+		Deliverables:        deliverables,
+		RunBranch:           runBranchForEngine,
 	})
 	if driveErr != nil {
 		log.Printf("[GATED-LOOP] ended: %v", driveErr)
@@ -3334,6 +3339,28 @@ func forwardDurableDelegationOutcomes(ctx stdcontext.Context, outbox *prizmevent
 		}
 	}
 	return nil
+}
+
+// parseDeliverablesDirective extracts DELIVERABLES lines from a task prompt:
+// "DELIVERABLES: docs/x.md, RUNS.md" (one or more lines). Paths are file
+// contracts the engine verifies exist at final (M3.2), relative to repo root.
+func parseDeliverablesDirective(taskPrompt string) []string {
+	var out []string
+	for _, line := range strings.Split(taskPrompt, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "DELIVERABLES:") {
+			continue
+		}
+		list := strings.TrimSpace(strings.TrimPrefix(line, "DELIVERABLES:"))
+		list = strings.Trim(list, "[]")
+		for _, p := range strings.Split(list, ",") {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
 }
 
 // parseRequiredReadsDirective extracts REQUIRED_READS lines from a task

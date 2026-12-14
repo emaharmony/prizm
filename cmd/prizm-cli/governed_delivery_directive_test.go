@@ -35,3 +35,20 @@ func TestParseRequiredReadsEmpty(t *testing.T) {
 		t.Fatalf("junk-safe, got %v", got)
 	}
 }
+
+func TestParseDeliverablesDirective(t *testing.T) {
+	prompt := "Do the work.\nDELIVERABLES: RUNS.md, docs/notes.md\nDELIVERABLES: [evidence/summary.md]\n"
+	got := parseDeliverablesDirective(prompt)
+	want := []string{"RUNS.md", "docs/notes.md", "evidence/summary.md"}
+	if len(got) != len(want) {
+		t.Fatalf("want %v got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("line %d: want %q got %q", i, want[i], got[i])
+		}
+	}
+	if got := parseDeliverablesDirective("none here"); got != nil {
+		t.Fatalf("empty → nil, got %v", got)
+	}
+}

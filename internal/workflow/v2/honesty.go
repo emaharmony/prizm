@@ -613,3 +613,143 @@ func (s *WorkflowState) EvidenceGaps() []string {
 	}
 	return gaps
 }
+
+// ---- M3: delivery reconciliation (docs/design/GOVERNED_DELIVERY_MILESTONES.md) ----
+
+// RemoteState is the engine's mechanical fact about the run's branch on the
+// git remote, queried via `git ls-remote` (never model claims).
+type RemoteState struct {
+	RepoPath    string `json:"repo_path"`
+	Branch      string `json:"branch,omitempty"`
+	RemoteHead  string `json:"remote_head,omitempty"`  // remote branch head SHA ("" = branch absent)
+	LocalHead   string `json:"local_head,omitempty"`   // local HEAD SHA
+	InSync      bool   `json:"in_sync"`                // remote head == local head
+	Queried     bool   `json:"queried"`                // false when no remote configured
+	CheckFailed string `json:"check_failed,omitempty"` // mechanical failure note (no remote, network, etc.)
+	CheckedAt   string `json:"checked_at"`
+}
+
+// DeliveryExpectation is one directive-declared deliverable contract line (M3.2):
+// an artifact path that must exist, a branch that must exist, or a PR that must
+// exist. Kind: "file" | "branch". (PR verification is lane-specific and stays
+// with the caller's tooling; file/branch checks are mechanical everywhere.)
+type DeliveryExpectation struct {
+	Kind string `json:"kind"` // file|branch
+	Path string `json:"path"` // artifact path or branch name
+	Met  bool   `json:"met"`
+	Note string `json:"note,omitempty"`
+}
+
+// remoteHeadSHA queries the git remote for a branch's head SHA. Pure git
+// plumbing — returns found=false when the branch is absent from the remote.
+func remoteHeadSHA(ctx context.Context, repoPath, branch string) (sha string, found bool, err error) {
+	out, err := gitxRun(ctx, repoPath, "ls-remote", "--heads", "origin", branch)
+	if err != nil {
+		return "", false, err
+	}
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return "", false, nil
+	}
+	fields := strings.Fields(out)
+	if len(fields) == 0 {
+		return "", false, nil
+	}
+	return fields[0], true, nil
+}
+
+// localHeadSHA reads the repo's current HEAD.
+func localHeadSHA(ctx context.Context, repoPath string) (string, error) {
+	out, err := gitxRun(ctx, repoPath, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// gitxRun is a thin indirection over shell git for engine verification.
+// Kept separate from gitx.RunCommand to keep honesty.go dependency-light and
+// to make the verification seam explicit (and mockable in tests).
+func gitxRun(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitxRunImpl(ctx, dir, args...)
+}
+
+// shortSHA truncates a hex SHA for card display.
+func shortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+// VerifyDeliveryExpectations is M3.2: mechanically check directive-declared
+// deliverable files against the repo at final. Results are recorded on state
+// as DeliveryExpectations (met/unmet with reasons) and rendered on cards.
+func (s *WorkflowState) VerifyDeliveryExpectations(repoPath string) []DeliveryExpectation {
+	s.mu.RLock()
+	paths := append([]string(nil), s.DeliveryExpectationPaths()...)
+	s.mu.RUnlock()
+	if len(paths) == 0 {
+		return nil
+	}
+	out := make([]DeliveryExpectation, 0, len(paths))
+	for _, p := range paths {
+		de := DeliveryExpectation{Kind: "file", Path: p}
+		if ok, reason := artifactExists(repoPath, p); ok {
+			de.Met = true
+			de.Note = reason
+		} else {
+			de.Met = false
+			de.Note = "declared deliverable missing at final: " + reason
+		}
+		out = append(out, de)
+	}
+	s.mu.Lock()
+	s.DeliveryExpectations = out
+	s.mu.Unlock()
+	return out
+}
+
+// SetDeliveryExpectations records the directive's deliverable contract.
+func (s *WorkflowState) SetDeliveryExpectations(paths []string) {
+	s.mu.Lock()
+	s.DeliveryExpectations = nil
+	s.mu.Unlock()
+	uniq := make([]string, 0, len(paths))
+	seen := map[string]bool{}
+	for _, p := range paths {
+		p = normalizeRelPath(p)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		uniq = append(uniq, p)
+	}
+	s.mu.Lock()
+	for _, p := range uniq {
+		s.DeliveryExpectations = append(s.DeliveryExpectations, DeliveryExpectation{Kind: "file", Path: p})
+	}
+	s.mu.Unlock()
+}
+
+// DeliveryExpectationPaths returns declared paths (read helper under lock).
+func (s *WorkflowState) DeliveryExpectationPaths() []string {
+	var out []string
+	for _, de := range s.DeliveryExpectations {
+		out = append(out, de.Path)
+	}
+	return out
+}
+
+// UnmetDeliveryExpectations returns the missing-deliverable lines for cards.
+func (s *WorkflowState) UnmetDeliveryExpectations() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for _, de := range s.DeliveryExpectations {
+		if !de.Met {
+			out = append(out, fmt.Sprintf("deliverable `%s` missing: %s", de.Path, de.Note))
+		}
+	}
+	return out
+}
