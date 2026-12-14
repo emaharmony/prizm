@@ -61,3 +61,15 @@ func TestParseBaselineDirective(t *testing.T) {
 		t.Fatalf("absent → empty, got %q", got)
 	}
 }
+
+func TestParseWorkTypeDirective(t *testing.T) {
+	if got := parseWorkTypeDirective("brief\nWORK_TYPE: docs\nend"); got != "docs" {
+		t.Fatalf("work type not parsed: %q", got)
+	}
+	if got := parseWorkTypeDirective("WORK_TYPE: Planning"); got != "planning" {
+		t.Fatalf("case-normalized, got %q", got)
+	}
+	if got := parseWorkTypeDirective("none"); got != "" {
+		t.Fatalf("absent → empty, got %q", got)
+	}
+}

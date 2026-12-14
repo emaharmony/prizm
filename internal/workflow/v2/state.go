@@ -85,8 +85,15 @@ type WorkflowState struct {
 	// DeliveryExpectations (M3.2): directive-declared deliverable contract.
 	DeliveryExpectations []DeliveryExpectation `json:"delivery_expectations,omitempty"`
 	// Baseline (M4): engine-checked freshness of the run base vs origin.
-	Baseline       *BaselineCheck      `json:"baseline,omitempty"`
-	SystemMessages map[string][]string `json:"system_messages,omitempty"` // messages to inject per phase
+	Baseline *BaselineCheck `json:"baseline,omitempty"`
+	// WorkType (M5.1): directive-declared work genre for domain weighting
+	// ("docs", "planning", "code", "mixed", "infra"). Empty = code (default).
+	WorkType string `json:"work_type,omitempty"`
+	// RejectedFeedback (M5.3): gate-visible corrections for invalid feedback
+	// commands (unknown decision strings, unauthorized identities). Rendered
+	// on the next pause card so wrong commands never die silently.
+	RejectedFeedback []FeedbackRejection `json:"rejected_feedback,omitempty"`
+	SystemMessages   map[string][]string `json:"system_messages,omitempty"` // messages to inject per phase
 	// PromptFingerprint records the normalized prompt SHA (P-9 idempotency) so
 	// LoadActiveRuns can match identical active work without trusting file names.
 	PromptFingerprint     string                `json:"prompt_fingerprint,omitempty"`
@@ -468,6 +475,28 @@ func (s *WorkflowState) GetMinConfidence() float64 {
 	min := 1.0
 	for _, cd := range s.ConfidenceMatrix {
 		if cd.Score < min {
+			min = cd.Score
+		}
+	}
+	return min
+}
+
+// GetMinConfidenceFor (M5.1) is the work-type-weighted variant: the minimum
+// across the APPLICABLE domains only (docs/planning exclude code-only ones).
+func (s *WorkflowState) GetMinConfidenceFor(domains []string) float64 {
+	applicable := s.ApplicableConfidenceDomains(domains)
+	if len(applicable) == 0 {
+		return s.GetMinConfidence()
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	set := make(map[string]bool, len(applicable))
+	for _, d := range applicable {
+		set[d] = true
+	}
+	min := 1.0
+	for name, cd := range s.ConfidenceMatrix {
+		if set[name] && cd.Score < min {
 			min = cd.Score
 		}
 	}

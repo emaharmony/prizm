@@ -119,3 +119,65 @@ func (s *WorkflowState) BaselineWarnings() []string {
 	}
 	return out
 }
+
+// ---- M5.1: work-type-weighted cards ----
+
+// codeOnlyDomains are confidence domains that measure code work; a docs-only
+// run scores 0% on them through no fault of the work. Weighted evaluation and
+// card rendering exclude them when the directive declares a non-code type.
+var codeOnlyDomains = map[string]bool{
+	"test_coverage": true, "tool_capability": true, "edge_case_awareness": true,
+}
+
+// ApplicableConfidenceDomains returns the domains relevant to the run's work
+// type (mechanical filter from the declared WorkType; unknown/empty → all).
+func (s *WorkflowState) ApplicableConfidenceDomains(all []string) []string {
+	s.mu.RLock()
+	wt := s.WorkType
+	s.mu.RUnlock()
+	switch wt {
+	case "docs", "planning":
+		out := make([]string, 0, len(all))
+		for _, d := range all {
+			if !codeOnlyDomains[d] {
+				out = append(out, d)
+			}
+		}
+		return out
+	default:
+		return all
+	}
+}
+
+// WorkTypeLabel renders the declared type for cards ("" → code default).
+func (s *WorkflowState) WorkTypeLabel() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.WorkType == "" {
+		return "code"
+	}
+	return s.WorkType
+}
+
+// defaultConfidenceDomains is the engine's standing confidence domain list
+// (mirrors config.go defaults) for cards without a configured gate list.
+func defaultConfidenceDomains() []string {
+	return []string{
+		"codebase_understanding", "requirements_clarity", "approach_viability",
+		"tool_capability", "dependency_health", "test_coverage", "edge_case_awareness",
+	}
+}
+
+// domainConfidenceExclusion marks code-only domains as excluded when the run's
+// work type makes them inapplicable (card legibility for docs/planning).
+func domainConfidenceExclusion(s *WorkflowState, domain string) string {
+	if s.WorkTypeLabel() == "code" {
+		return ""
+	}
+	for _, d := range s.ApplicableConfidenceDomains(defaultConfidenceDomains()) {
+		if d == domain {
+			return ""
+		}
+	}
+	return " (excluded: not applicable to " + s.WorkTypeLabel() + " work)"
+}

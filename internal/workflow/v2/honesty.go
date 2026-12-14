@@ -753,3 +753,48 @@ func (s *WorkflowState) UnmetDeliveryExpectations() []string {
 	}
 	return out
 }
+
+// ---- M5.3: feedback-response rejection surfacing ----
+
+// FeedbackRejection records one mechanically-rejected feedback command with
+// the reason, so the next pause card can show a visible correction instead of
+// silently dropping the command (the dead-signal path).
+type FeedbackRejection struct {
+	Kind     string `json:"kind"`     // approval|review
+	Claimant string `json:"claimant"` // who tried (normalized, may be empty)
+	Decision string `json:"decision"` // what they sent (raw)
+	Reason   string `json:"reason"`   // unknown_decision|unauthorized_identity|unmatched_run
+	At       string `json:"at"`
+}
+
+// RecordRejectedFeedback appends a rejection with a timestamp (bounded to the
+// last 10 corrections — cards are for humans, not archives).
+func (s *WorkflowState) RecordRejectedFeedback(kind, claimant, decision, reason string) {
+	s.mu.Lock()
+	s.RejectedFeedback = append(s.RejectedFeedback, FeedbackRejection{
+		Kind: kind, Claimant: claimant, Decision: decision, Reason: reason,
+		At: time.Now().UTC().Format(time.RFC3339),
+	})
+	if len(s.RejectedFeedback) > 10 {
+		s.RejectedFeedback = s.RejectedFeedback[len(s.RejectedFeedback)-10:]
+	}
+	s.mu.Unlock()
+}
+
+// RejectedFeedbackLines renders corrections for pause cards.
+func (s *WorkflowState) RejectedFeedbackLines() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for _, r := range s.RejectedFeedback {
+		switch r.Reason {
+		case "unknown_decision":
+			out = append(out, fmt.Sprintf("❓ %s command from %q used decision %q — not in approved/changes_requested/rejected; it did nothing. Valid: `approve <run-id>`, `changes_requested <run-id>`, `reject <run-id>`", r.Kind, r.Claimant, r.Decision))
+		case "unauthorized_identity":
+			out = append(out, fmt.Sprintf("🚫 %s command from %q — identity is not a configured %s for this run; it did nothing.", r.Kind, r.Claimant, r.Kind))
+		case "unmatched_run":
+			out = append(out, fmt.Sprintf("🏷️ %s command from %q referenced no live run; it did nothing.", r.Kind, r.Claimant))
+		}
+	}
+	return out
+}

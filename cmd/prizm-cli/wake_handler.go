@@ -3169,6 +3169,8 @@ func (wh *WakeHandler) runGatedLoopRunID(ctx stdcontext.Context, project *orches
 	deliverables := parseDeliverablesDirective(taskPrompt)
 	// M4.1: directive baseline pin (engine fetch + merge-base at run start).
 	baselinePin := parseBaselineDirective(taskPrompt)
+	// M5.1: work type for domain weighting (empty = code default).
+	workType := parseWorkTypeDirective(taskPrompt)
 	// System prompt (project-aware, no hardcoded paths) + tool schemas.
 	// Under worktree isolation the model is pointed at workRoot and told the
 	// run branch already exists.
@@ -3270,6 +3272,7 @@ func (wh *WakeHandler) runGatedLoopRunID(ctx stdcontext.Context, project *orches
 		RequiredReads:       requiredReads,
 		Deliverables:        deliverables,
 		BaselinePin:         baselinePin,
+		WorkType:            workType,
 		RunBranch:           runBranchForEngine,
 	})
 	if driveErr != nil {
@@ -3342,6 +3345,18 @@ func forwardDurableDelegationOutcomes(ctx stdcontext.Context, outbox *prizmevent
 		}
 	}
 	return nil
+}
+
+// parseWorkTypeDirective extracts a WORK_TYPE line from a task prompt:
+// "WORK_TYPE: docs" — drives M5.1 domain weighting on gates and cards.
+func parseWorkTypeDirective(taskPrompt string) string {
+	for _, line := range strings.Split(taskPrompt, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "WORK_TYPE:") {
+			return strings.ToLower(strings.TrimSpace(strings.TrimPrefix(line, "WORK_TYPE:")))
+		}
+	}
+	return ""
 }
 
 // parseBaselineDirective extracts a BASELINE pin line from a task prompt:

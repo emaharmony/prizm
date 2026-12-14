@@ -410,6 +410,9 @@ func (e *Engine) handleExternalEvent(evt ExternalEvent, phaseName string) {
 				"gate":     "approval",
 				"claimant": claimant,
 			})
+			// M5.3: keep the correction visible on the next pause card.
+			e.state.RecordRejectedFeedback("approval", claimant, decision, "unauthorized_identity")
+			e.emitEvent("feedback.rejected", map[string]any{"gate": "approval", "claimant": claimant, "decision": decision, "reason": "unauthorized_identity"})
 			return
 		}
 		switch decision {
@@ -427,6 +430,12 @@ func (e *Engine) handleExternalEvent(evt ExternalEvent, phaseName string) {
 			e.state.NextPhase = "PLAN"
 			e.state.Status = StatusInProgress
 			e.state.PauseReason = ""
+		default:
+			// M5.3: unknown decision vocab is a dead signal no longer — the
+			// correction renders on the next pause card.
+			log.Printf("[V2] approval with unknown decision %q from %q at %s: no effect", decision, claimant, phaseName)
+			e.state.RecordRejectedFeedback("approval", claimant, decision, "unknown_decision")
+			e.emitEvent("feedback.rejected", map[string]any{"gate": "approval", "claimant": claimant, "decision": decision, "reason": "unknown_decision"})
 		}
 	case "review":
 		if mismatch := e.gateEventMismatch("review", phaseName); mismatch != "" {
@@ -454,6 +463,9 @@ func (e *Engine) handleExternalEvent(evt ExternalEvent, phaseName string) {
 				"gate":     "review",
 				"claimant": reviewer,
 			})
+			// M5.3: keep the correction visible on the next pause card.
+			e.state.RecordRejectedFeedback("review", reviewer, decision, "unauthorized_identity")
+			e.emitEvent("feedback.rejected", map[string]any{"gate": "review", "claimant": reviewer, "decision": decision, "reason": "unauthorized_identity"})
 			return
 		}
 		switch decision {
@@ -468,6 +480,11 @@ func (e *Engine) handleExternalEvent(evt ExternalEvent, phaseName string) {
 			e.state.NextPhase = "EXECUTION"
 			e.state.Status = StatusInProgress
 			e.state.PauseReason = ""
+		default:
+			// M5.3: unknown review decision must visibly correct, not vanish.
+			log.Printf("[V2] review with unknown decision %q from %q at %s: no effect", decision, reviewer, phaseName)
+			e.state.RecordRejectedFeedback("review", reviewer, decision, "unknown_decision")
+			e.emitEvent("feedback.rejected", map[string]any{"gate": "review", "claimant": reviewer, "decision": decision, "reason": "unknown_decision"})
 		}
 	case "task_complete":
 		if e.delegation != nil {

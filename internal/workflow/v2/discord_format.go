@@ -41,6 +41,16 @@ func FormatPlanForApproval(state *WorkflowState, approvers []string) string {
 	}
 	sb.WriteString(fmt.Sprintf("**Requested:** %s\n\n", time.Now().UTC().Format(time.RFC3339)))
 
+	// M5.3 (governed delivery): wrong feedback commands get visible
+	// corrections on the card — no dead signals.
+	if lines := state.RejectedFeedbackLines(); len(lines) > 0 {
+		sb.WriteString("### ⚠️ Rejected Feedback Commands\n")
+		for _, line := range lines {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+
 	// M4.2 (governed delivery): baseline fact on the approval card — the pin
 	// vs origin truth is visible BEFORE approval, not discovered in review.
 	if bc := state.Baseline; bc != nil {
@@ -76,17 +86,35 @@ func FormatPlanForApproval(state *WorkflowState, approvers []string) string {
 		sb.WriteString("\n")
 	}
 
-	// Confidence summary
+	// Confidence summary (M5.1: work-type weighted — code-only domains are
+	// excluded from the overall score for docs/planning runs and labeled).
 	sb.WriteString("### Confidence Matrix\n")
-	minConf := state.GetMinConfidence()
+	applicable := map[string]bool{}
+	stdDomains := defaultConfidenceDomains()
+	if state.WorkTypeLabel() != "code" {
+		for _, d := range state.ApplicableConfidenceDomains(stdDomains) {
+			applicable[d] = true
+		}
+	}
+	// nil → falls back to configured defaults; assemble from state's known
+	// domains when no configured list exists (cards show what the engine has).
+	domainList := make([]string, 0, len(state.ConfidenceMatrix))
+	for d := range state.ConfidenceMatrix {
+		domainList = append(domainList, d)
+	}
+	_ = domainList
+	minConf := state.GetMinConfidenceFor(defaultConfidenceDomains())
 	confEmoji := "🟢"
 	if minConf < 0.5 {
 		confEmoji = "🔴"
 	} else if minConf < 0.7 {
 		confEmoji = "🟡"
 	}
-	sb.WriteString(fmt.Sprintf("Overall: %s %.0f%%\n", confEmoji, minConf*100))
+	sb.WriteString(fmt.Sprintf("Overall (%s work): %s %.0f%%\n", state.WorkTypeLabel(), confEmoji, minConf*100))
 	for domain, cd := range state.ConfidenceMatrix {
+		if len(applicable) > 0 && !applicable[domain] {
+			continue // excluded for this work type — don't scare the reviewer
+		}
 		dEmoji := "🟢"
 		if cd.Score < 0.5 {
 			dEmoji = "🔴"
@@ -182,6 +210,22 @@ func FormatReviewPackage(state *WorkflowState, gitDiff string, requiredReviewers
 
 	sb.WriteString("## 🔍 Post-Execution Review Required\n\n")
 	sb.WriteString(fmt.Sprintf("**Workflow:** %s\n\n", state.RunID))
+
+	// M5.3: visible corrections for rejected review/approval commands.
+	if lines := state.RejectedFeedbackLines(); len(lines) > 0 {
+		sb.WriteString("### ⚠️ Rejected Feedback Commands\n")
+		for _, line := range lines {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+
+	// M5.1 (governed delivery): work type makes weighting legible to the
+	// reviewer — a docs run is not scored against code-only dimensions.
+	wt := state.WorkTypeLabel()
+	if wt != "code" {
+		sb.WriteString(fmt.Sprintf("**Work type:** %s (code-only confidence domains excluded)\n\n", wt))
+	}
 
 	// Verification status — objective proof the committed code builds and its
 	// tests pass, so reviewers aren't relying on the model's say-so.
@@ -465,11 +509,12 @@ func FormatFinalReport(state *WorkflowState) string {
 	}
 	sb.WriteString("\n")
 
-	// Confidence
-	minConf := state.GetMinConfidence()
-	sb.WriteString(fmt.Sprintf("### Final Confidence: %.0f%%\n", minConf*100))
+	// Confidence (M5.1: work-type weighted — code-only domains excluded for
+	// docs/planning so a docs run doesn't report a scary 0% score).
+	minConf := state.GetMinConfidenceFor(defaultConfidenceDomains())
+	sb.WriteString(fmt.Sprintf("### Final Confidence (%s work): %.0f%%\n", state.WorkTypeLabel(), minConf*100))
 	for domain, cd := range state.ConfidenceMatrix {
-		sb.WriteString(fmt.Sprintf("- %s: %.0f%%\n", domain, cd.Score*100))
+		sb.WriteString(fmt.Sprintf("- %s: %.0f%%%s\n", domain, cd.Score*100, domainConfidenceExclusion(state, domain)))
 	}
 	sb.WriteString("\n")
 
