@@ -80,6 +80,10 @@ type DriveOptions struct {
 	Channel             string        // notification channel for feedback events
 	GetBranch           func() string // current git branch for EXECUTION branch protection; nil disables
 	SkipPushRequirement bool          // true for local repos without a configured remote
+	// RequiredReads (M2.2, governed delivery): files the directive requires the
+	// model to read before EXECUTION completes. Receipts (sha256) recorded by
+	// the engine on each actual read_file call. Unread files = named deficiency.
+	RequiredReads []string
 }
 
 // codeMutationTools are blocked while on a protected branch during EXECUTION.
@@ -125,6 +129,8 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 	if e.state.StartedAt == "" {
 		e.state.StartedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	// M2.2: record the directive's required-reads contract before any reads.
+	e.state.SetRequiredReads(opts.RequiredReads)
 	e.emitEvent("workflow.started", map[string]any{"workflow": e.config.Name})
 
 	messages := []Message{
@@ -452,6 +458,27 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 				}
 				result, terr := e.executeTool(ctx, phaseName, req, tool)
 				log.Printf("[V2] tool %s in %s: err=%v result_len=%d hasWritten=%v hasCommitted=%v", req.Tool, phaseName, terr != nil, len(result), hasWritten, hasCommitted)
+				// M2 (governed delivery): failed tool calls are not proof. Record
+				// executed calls with their path args (read receipts) or profile
+				// (run_validation) into the engine-owned tool-event log.
+				if terr == nil {
+					var evPaths []string
+					evProfile := ""
+					switch req.Tool {
+					case "read_file", "write_file", "create_directory", "list_dir", "search_files":
+						if p, ok := req.Input["path"].(string); ok {
+							evPaths = append(evPaths, p)
+						}
+					case "run_validation":
+						if pr, ok := req.Input["profile"].(string); ok {
+							evProfile = pr
+						}
+					}
+					e.state.RecordToolEvent(phaseName, req.Tool, evPaths, evProfile)
+					if req.Tool == "read_file" {
+						e.state.TrackReads(opts.RepoPath)
+					}
+				}
 				switch req.Tool {
 				case "write_file", "create_directory":
 					if terr == nil {
@@ -681,8 +708,18 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 		// M1.1/M1.2 (governed delivery): reconcile claimed task statuses against
 		// on-disk deliverables when EXECUTION exits. Non-final sweep: demotes
 		// ✅ claims whose artifacts are missing (loop-backs re-verify fresh).
+		// M2: first run this pass's promised task validations (executed evidence)
+		// and reconcile evidence claims, then required-reads enforcement.
 		if phaseName == "EXECUTION" {
+			e.ExecuteTaskValidations(ctx, phaseName)
+			if demoted := e.state.ReconcileEvidenceClaims(); len(demoted) > 0 {
+				e.emitEvent("task.evidence_demoted", map[string]any{"count": len(demoted)})
+			}
 			e.state.ReconcilePlanTasks(opts.RepoPath, false)
+			if missing := e.state.MissingRequiredReads(); len(missing) > 0 {
+				e.emitEvent("task.required_reads_missing", map[string]any{"paths": missing})
+				log.Printf("[M2] required reads unmet at EXECUTION exit: %v", missing)
+			}
 		}
 
 		if err := phase.Exit(ctx, e.state); err != nil {
@@ -759,6 +796,11 @@ func (e *Engine) Drive(ctx context.Context, llm LLMFunc, tool ToolFunc, opts Dri
 	// tasks are demoted (the run is over; never-started is not done), ✅
 	// claims are re-verified as facts, and the result lands on state.
 	if e.state.Plan != nil && len(e.state.Plan.Tasks) > 0 {
+		// M2.3: evidence claims get the final word — a completed task with
+		// promised-but-unexecuted validation is demoted here too (loop-backs).
+		if demoted := e.state.ReconcileEvidenceClaims(); len(demoted) > 0 {
+			e.emitEvent("task.evidence_demoted", map[string]any{"count": len(demoted), "final": true})
+		}
 		rec := e.state.ReconcilePlanTasks(opts.RepoPath, true)
 		if rec.Deficient && e.state.Status == StatusCompleted {
 			e.state.Status = StatusCompletedWithDeficiencies

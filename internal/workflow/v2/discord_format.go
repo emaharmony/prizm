@@ -191,6 +191,22 @@ func FormatReviewPackage(state *WorkflowState, gitDiff string, requiredReviewers
 		sb.WriteString("\n")
 	}
 
+	// M2 (governed delivery): promise-vs-execution gaps the engine measured.
+	if gaps := state.EvidenceGaps(); len(gaps) > 0 {
+		sb.WriteString("### ⛔ Executed-Evidence Gaps\n")
+		for _, line := range gaps {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+	if missing := state.MissingRequiredReads(); len(missing) > 0 {
+		sb.WriteString("### ⛔ Required Reads Never Performed\n")
+		for _, p := range missing {
+			sb.WriteString(fmt.Sprintf("- `%s`\n", p))
+		}
+		sb.WriteString("\n")
+	}
+
 	// Completed tasks
 	if state.Plan != nil {
 		sb.WriteString("### Completed Tasks\n")
@@ -214,6 +230,13 @@ func FormatReviewPackage(state *WorkflowState, gitDiff string, requiredReviewers
 				}
 				if len(task.Artifacts.FilePaths) > 0 {
 					sb.WriteString(fmt.Sprintf("  Files: %s\n", strings.Join(task.Artifacts.FilePaths, ", ")))
+				}
+				for _, vr := range task.Artifacts.ValidationRuns {
+					vEmoji := "✅"
+					if !vr.Passed {
+						vEmoji = "❌"
+					}
+					sb.WriteString(fmt.Sprintf("  Validation %s `%s` (exit %d)\n", vEmoji, vr.Profile, vr.ExitCode))
 				}
 			}
 		}
@@ -327,6 +350,22 @@ func FormatFinalReport(state *WorkflowState) string {
 		sb.WriteString("The engine verified task claims against on-disk deliverables. These claims failed:\n")
 		for _, line := range lines {
 			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+
+	// M2: executed-evidence gaps + unread required files.
+	if gaps := state.EvidenceGaps(); len(gaps) > 0 {
+		sb.WriteString("### ⛔ Executed-Evidence Gaps\n")
+		for _, line := range gaps {
+			sb.WriteString(fmt.Sprintf("- %s\n", line))
+		}
+		sb.WriteString("\n")
+	}
+	if missing := state.MissingRequiredReads(); len(missing) > 0 {
+		sb.WriteString("### ⛔ Required Reads Never Performed\n")
+		for _, p := range missing {
+			sb.WriteString(fmt.Sprintf("- `%s`\n", p))
 		}
 		sb.WriteString("\n")
 	}

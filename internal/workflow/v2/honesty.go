@@ -1,7 +1,11 @@
 package v2
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -32,6 +36,25 @@ type ArtifactFact struct {
 	MissingArt   []string `json:"missing_artifacts,omitempty"` // artifacts claimed but absent
 	RepoPath     string   `json:"repo_path,omitempty"`
 	ReconciledAt string   `json:"reconciled_at"`
+}
+
+// ToolEvent records one mechanically-observed tool call (M2.3 proof source).
+// Paths are the call's declared path arguments, verbatim (no interpretation).
+type ToolEvent struct {
+	Tool      string   `json:"tool"`
+	Phase     string   `json:"phase"`
+	Paths     []string `json:"paths,omitempty"`
+	Profile   string   `json:"profile,omitempty"` // for run_validation calls
+	Timestamp string   `json:"timestamp"`
+}
+
+// ReadReceipt is the engine's record of a required file read (M2.2): the file
+// existed, was actually read via read_file, and its bytes were hashed.
+type ReadReceipt struct {
+	Path      string `json:"path"`
+	SHA256    string `json:"sha256"`
+	SizeBytes int64  `json:"size_bytes"`
+	ReadAt    string `json:"read_at"`
 }
 
 // Reconciliation is the run-level result of all engine-owned status work.
@@ -290,4 +313,303 @@ func (r *Reconciliation) SortFacts() {
 		return
 	}
 	sort.Slice(r.Facts, func(i, j int) bool { return r.Facts[i].TaskID < r.Facts[j].TaskID })
+}
+
+// ---- M2: executed evidence (docs/design/GOVERNED_DELIVERY_MILESTONES.md) ----
+
+// RecordToolEvent appends a proof entry for an executed tool call. Called by
+// the driver AFTER the tool executes successfully — failed calls are not proof.
+func (s *WorkflowState) RecordToolEvent(phase, toolName string, paths []string, profile string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := ToolEvent{Tool: toolName, Phase: phase, Timestamp: time.Now().UTC().Format(time.RFC3339)}
+	for _, p := range paths {
+		if strings.TrimSpace(p) != "" {
+			e.Paths = append(e.Paths, p)
+		}
+	}
+	e.Profile = profile
+	s.ToolProof = append(s.ToolProof, e)
+}
+
+// ReadEvents returns every read_file proof entry (M2.2 receipt source).
+func (s *WorkflowState) ReadEvents() []ToolEvent {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []ToolEvent
+	for _, e := range s.ToolProof {
+		if e.Tool == "read_file" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// ValidationExecEvents returns every run_validation proof entry for this phase set.
+func (s *WorkflowState) ValidationExecEvents() []ToolEvent {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []ToolEvent
+	for _, e := range s.ToolProof {
+		if e.Tool == "run_validation" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// sha256Hex hashes the file at path (relative to repoPath when relative).
+func sha256Hex(repoPath, p string) (string, int64, error) {
+	path := p
+	if repoPath != "" && !filepath.IsAbs(path) {
+		path = filepath.Join(repoPath, path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+// SetRequiredReads records the directive's required-reads contract (engine-only).
+func (s *WorkflowState) SetRequiredReads(paths []string) {
+	uniq := make([]string, 0, len(paths))
+	seen := map[string]bool{}
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		uniq = append(uniq, p)
+	}
+	s.mu.Lock()
+	s.RequiredReads = uniq
+	if s.ReadReceipts == nil {
+		s.ReadReceipts = map[string]ReadReceipt{}
+	}
+	s.mu.Unlock()
+}
+
+// TrackReads reconciles read_file proof events against the required-reads
+// contract: any required path actually read gets a sha256 receipt. Called by
+// the driver after each read_file executes (cheap; idempotent).
+func (s *WorkflowState) TrackReads(repoPath string) {
+	s.mu.RLock()
+	required := s.RequiredReads
+	s.mu.RUnlock()
+	if len(required) == 0 {
+		return
+	}
+	events := s.ReadEvents()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ReadReceipts == nil {
+		s.ReadReceipts = map[string]ReadReceipt{}
+	}
+	for _, req := range required {
+		if _, done := s.ReadReceipts[req]; done {
+			continue
+		}
+		for _, e := range events {
+			for _, p := range e.Paths {
+				if normalizeRelPath(p) == normalizeRelPath(req) {
+					sha, size, err := sha256Hex(repoPath, req)
+					if err != nil {
+						// File vanished or unreadable: record the failure as a
+						// receipt-less miss; the gate will name it.
+						continue
+					}
+					s.ReadReceipts[req] = ReadReceipt{
+						Path: req, SHA256: sha, SizeBytes: size,
+						ReadAt: time.Now().UTC().Format(time.RFC3339),
+					}
+					break
+				}
+			}
+			if _, done := s.ReadReceipts[req]; done {
+				break
+			}
+		}
+	}
+}
+
+// MissingRequiredReads returns required files never read (no receipt).
+func (s *WorkflowState) MissingRequiredReads() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var missing []string
+	for _, req := range s.RequiredReads {
+		if _, ok := s.ReadReceipts[req]; !ok {
+			missing = append(missing, req)
+		}
+	}
+	return missing
+}
+
+// normalizeRelPath makes path comparisons tolerant: strips ./, leading /.
+func normalizeRelPath(p string) string {
+	p = strings.TrimSpace(p)
+	p = strings.TrimPrefix(p, "./")
+	p = strings.TrimPrefix(p, "/")
+	return p
+}
+
+// evidenceTask reports whether a task promised executed proof (validation).
+func evidenceTask(t *PlanTask) bool {
+	return t != nil && len(t.ValidationProfiles) > 0
+}
+
+// validateTaskExecutions is M2.3: a completed task that declared validation
+// profiles must show ≥1 executed validation run per declared profile in the
+// tool-event log (with engine-recorded pass). Returns missing profile names.
+func validateTaskExecutions(t *PlanTask, state *WorkflowState) (missing []string) {
+	if t == nil || t.Artifacts == nil {
+		return t.ValidationProfiles
+	}
+	done := map[string]bool{}
+	for _, vr := range t.Artifacts.ValidationRuns {
+		if vr.Passed {
+			done[vr.Profile] = true
+		}
+	}
+	for _, want := range t.ValidationProfiles {
+		if !done[want] {
+			missing = append(missing, want)
+		}
+	}
+	return missing
+}
+
+// ExecuteTaskValidations runs a task's declared validation profiles through the
+// injected (allowlisted) verification runner and records each outcome on the
+// task's artifacts. Called by the driver at EXECUTION exit. The model supplies
+// profile NAMES only; commands come from the registered registry.
+func (e *Engine) ExecuteTaskValidations(ctx context.Context, phaseName string) int {
+	if e.verify == nil {
+		return 0
+	}
+	e.state.mu.Lock()
+	tasks := make([]*PlanTask, 0, len(e.state.Plan.Tasks))
+	for i := range e.state.Plan.Tasks {
+		if len(e.state.Plan.Tasks[i].ValidationProfiles) > 0 {
+			tasks = append(tasks, &e.state.Plan.Tasks[i])
+		}
+	}
+	e.state.mu.Unlock()
+	ran := 0
+	for _, t := range tasks {
+		for _, profile := range t.ValidationProfiles {
+			if t.Artifacts == nil {
+				t.Artifacts = &TaskArtifacts{}
+			}
+			// Skip already-passed duplicates (loop-backs re-enter EXECUTION).
+			already := false
+			for _, vr := range t.Artifacts.ValidationRuns {
+				if vr.Profile == profile && vr.Passed {
+					already = true
+					break
+				}
+			}
+			if already {
+				continue
+			}
+			outcome := e.verify(ctx, profile)
+			if !outcome.Ran {
+				log.Printf("[M2] task %s validation profile %q unavailable", t.ID, profile)
+				t.Artifacts.ValidationRuns = append(t.Artifacts.ValidationRuns, ValidationRun{
+					Profile: profile, Passed: false, ExitCode: -1,
+					RanAt: time.Now().UTC().Format(time.RFC3339),
+				})
+				continue
+			}
+			ran++
+			t.Artifacts.ValidationRuns = append(t.Artifacts.ValidationRuns, ValidationRun{
+				Profile: profile, Passed: outcome.Passed, ExitCode: outcome.ExitCode,
+				RanAt: time.Now().UTC().Format(time.RFC3339),
+			})
+			e.emitEvent("task.validation", map[string]any{
+				"task_id": t.ID, "profile": profile, "passed": outcome.Passed, "exit_code": outcome.ExitCode,
+			})
+		}
+	}
+	return ran
+}
+
+// ReconcileEvidenceClaims is the M2 extension of reconciliation: beyond M1's
+// artifact existence, a completed task that declared validation profiles must
+// show executed-and-passed runs; otherwise it is demoted with the missing
+// profiles named. Runs claimTaskArtifacts first (M1 facts), then this.
+func (s *WorkflowState) ReconcileEvidenceClaims() (demoted []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Plan == nil {
+		return nil
+	}
+	for i := range s.Plan.Tasks {
+		t := &s.Plan.Tasks[i]
+		if t.Status != "completed" || !evidenceTask(t) {
+			continue
+		}
+		missing := validateTaskExecutions(t, s)
+		if len(missing) > 0 {
+			t.Status = "failed"
+			demoted = append(demoted, fmt.Sprintf(
+				"task %s claimed completed but never executed promised validation: %s",
+				t.ID, strings.Join(missing, ", ")))
+		}
+	}
+	return demoted
+}
+
+// EvidenceGaps (M2.3) lists tasks claiming completed while their promised,
+// engine-executed validation shows no passing run — the mechanical
+// "promised but never executed" report for cards/reports.
+func (s *WorkflowState) EvidenceGaps() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.Plan == nil {
+		return nil
+	}
+	var gaps []string
+	for i := range s.Plan.Tasks {
+		t := &s.Plan.Tasks[i]
+		if !evidenceTask(t) {
+			continue
+		}
+		passedAll := true
+		var passedMap = map[string]bool{}
+		if t.Artifacts != nil {
+			for _, vr := range t.Artifacts.ValidationRuns {
+				if vr.Passed {
+					passedMap[vr.Profile] = true
+				}
+			}
+		}
+		for _, want := range t.ValidationProfiles {
+			if !passedMap[want] {
+				passedAll = false
+				break
+			}
+		}
+		if !passedAll {
+			ranDetail := "never executed"
+			if t.Artifacts != nil && len(t.Artifacts.ValidationRuns) > 0 {
+				var parts []string
+				for _, vr := range t.Artifacts.ValidationRuns {
+					parts = append(parts, fmt.Sprintf("%s=exit%d(passed=%v)", vr.Profile, vr.ExitCode, vr.Passed))
+				}
+				ranDetail = "runs: " + strings.Join(parts, ", ")
+			}
+			gaps = append(gaps, fmt.Sprintf("task %s promised validation [%s] but %s",
+				t.ID, strings.Join(t.ValidationProfiles, ", "), ranDetail))
+		}
+	}
+	return gaps
 }
