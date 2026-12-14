@@ -185,3 +185,17 @@
 - Runs that DID work (should also be recorded): plan bridge produced real 7-task plans on 12/10 (vs. 0-task plans on 12/06); dual-button approvals worked end-to-end (pre+post); wall-clock completed within budget on a 21-minute run; canonical aliasing of `rhemma`→`ema` held.
 
 — Lumi, 2026-12-10
+
+## Closure Annotations (2026-12-14, governed delivery milestones)
+
+Implemented and verified on branch `docs/governed-delivery-milestones` (PR #197), commits a3ce92d (docs), c14267a (M1), 44faf34 (M2), 85c2cbb (M3), d007ea6 (M4), 0df3588 (M5):
+
+- **P-1: closed by PR #197** — M1 engine-owned task reconciliation (artifact facts, failed claims never upgraded).
+- **P-2: closed by PR #197** — M2.3 executed-evidence demotion + M3.1 remote delivery reconciliation (ls-remote vs local HEAD).
+- **P-3: closed by PR #197** — M4 baseline reconciliation (fetch + merge-base at run start, visible on approval card).
+- **P-4: closed by PR #197** — M2.1 per-task validation profiles engine-executed from the allowlist.
+- **P-5: closed by PR #197** — M2.2 required-reads sha256 receipts from the engine-owned tool-event log.
+- **P-7: closed by PR #197** — M1 reconciliation substrate (missing artifacts demote, never upgrade).
+- **P-6: partially closed by PR #197** — M5.1 work-type-weighted cards + M5.3 rejection surfacing; residual card polish tracked as future work.
+- **P-8: partially closed by PR #197** — pause-aware budget clock verified pre-existing (budgetClock + late-approval regression test); card-time clock UX remains.
+- **P-12: engine fix implemented in PR #197 (M1.3)** — hollow-plan rejection with bounded retries; PR #196 continues independently.
