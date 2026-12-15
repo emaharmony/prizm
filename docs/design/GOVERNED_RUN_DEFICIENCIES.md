@@ -208,3 +208,18 @@ Implemented and verified on branch `docs/governed-delivery-milestones` (PR #197)
 - **BEST fix (single recommendation):** make the commit gate mechanical — a pre-commit hook (or commit script) that runs `go build ./...` on the staged tree and refuses the commit on failure; plus one lesson: never commit an API-consumer without its provider in the same commit.
 - **Fix PR:** #200 (hotfix wiring onto staging).
 - **Acceptance test:** `go build ./cmd/prizm-cli/` succeeds on staging head after #200 merges; pre-commit gate demonstrably blocks a staged consumer-without-provider commit.
+
+
+## P-14 — Mango review delegation lane dead-ends: `review_code` tasks never complete (2026-12-14)
+
+- **Evidence:** tasks task-8175e9153e44ff5a + task-8bc1d47f62ebdc9b (created 18:58, failed 19:09 "task stuck in_progress for 10m33s/37s") and task-33ca5c0169d14d59 (19:45 → failed 19:56, "stuck for 10m41s"); log shows `[DELEGATION] task … processed successfully by mango` immediately after each delegation, yet `tasks.db` status stays `in_progress`.
+- **Root cause:** the agent subscription handler in `cmd_serve.go:709-720` is a V22 placeholder ("Task processing will be wired in M3.1d (DelegationStage)") — it logs, returns `nil`, and never calls `delegEngine.Complete`. Only `codex` has a real completion path (cmd_serve.go:411). Mango reviews therefore never return a verdict to the delegating agent; the tracker times them out.
+- **BEST fix (single recommendation):** wire the mango subscription handler to the real mango agent pipeline (same shape as the codex worker: run the mango pipeline on the task, then `delegEngine.Complete(ctx, t.ID, result)`), and have `handleTaskCreated` treat a missing processing lane as `Fail(taskID, "no processing lane registered")` instead of a silent nil return — a dead lane should fail fast, not burn 10 minutes.
+- **Acceptance test:** a `review_code` task delegated to mango reaches `completed` (or `failed` with a verdict) within a bounded window, and the delegating agent receives the review result end-to-end.
+
+## P-15 — Stale `pending_approval` plans re-attempt approval buttons every run → perpetual Discord 405 spam (2026-12-14)
+
+- **Evidence:** agent runs log `[PLAN] failed to send approval buttons for P-022: HTTP 405 Method Not Allowed` (observed 19:45:48 on the 18:39 deploy); P-022 is a 2026-12-10 `pending_approval` plan (M2B claim) whose disposition was already decided (`c9b29f0` = drop), yet it re-sends forever: the send keeps failing, `notified` never flips, and no aging-out path exists.
+- **Root cause:** the V70/V73/V79 plan-notification loop retries era-old pending plans without a max-age / retry cap / disposition check; a failing send leaves `notified=false`, making the loop permanent.
+- **BEST fix (single recommendation):** cap approval-button delivery attempts (3 sends max) and auto-age plans older than N days out of the notification queue with a single visible `⛔ stale — needs disposition` line; on persistent 405 mark `notified=true` with a `delivery_failed` note so it stops spamming.
+- **Acceptance test:** a deliberately unsendable plan stops generating `[PLAN] failed to send approval buttons` lines after the cap, with one visible stale-disposition notice instead.
