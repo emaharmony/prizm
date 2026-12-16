@@ -1265,9 +1265,20 @@ func (e *Engine) phaseGuidance(phase Phase) string {
 }
 
 // truncate shortens long strings for transcript injection.
+// max <= truncHeadTailMin uses simple head truncation: the head+tail form
+// below needs room for both slices plus the marker, and callers passing
+// small maxima (e.g. the plan-preview card's 120) panicked with a negative
+// slice bound before this guard (PR #197-era crash 2026-12-16, gl-1797427102).
 func truncate(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
+	if max <= truncHeadTailMin {
+		return s[:max]
+	}
 	return s[:max-200] + fmt.Sprintf("\n... [truncated %d chars] ...\n", len(s)-max) + s[len(s)-200:]
 }
+
+// truncHeadTailMin is the smallest max for which the head+tail truncate form
+// stays non-negative: 200 (tail) + 1 (prefix char) + marker width.
+const truncHeadTailMin = 210
